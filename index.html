@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile v2</title>
+<title>Bile v3</title>
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -36,6 +36,7 @@ window.addEventListener('orientationchange', function(){ setTimeout(resize, 100)
 // ---------- screen layout (world units: 1 = body radius) ----------
 var S0 = 20; // default zoom: px per world unit
 var shieldBtn = { x: 0, y: 0, r: 30 };
+var discBtn = { x: 0, y: 0, r: 24 };
 var leftHome = { x: 0, y: 0 }, rightHome = { x: 0, y: 0 };
 var stickR = 50;
 function layout() {
@@ -47,6 +48,8 @@ function layout() {
   leftHome.x = br * 2.4; leftHome.y = H - br * 2.4;
   rightHome.x = W - br * 2.4; rightHome.y = H - br * 2.4;
   stickR = br * 1.6;
+  discBtn.r = br * 0.82;
+  discBtn.x = shieldBtn.x - br * 2.7; discBtn.y = shieldBtn.y + br * 0.2;
 }
 
 function wrap(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
@@ -65,11 +68,13 @@ function rnd() { // mulberry32
 }
 function rr(a, b) { return a + (b - a) * rnd(); }
 
-// ---------- map ----------
-// arena ~ 2x screen width and 2x screen height at default zoom
-var map = { rx: 10, ry: 10, pits: [], obs: [], spawns: [], seed: 0 };
 
-function pitPoly(cx, cy, rad, elong, rot) {
+
+// ---------- map: procedural island, regions, caverns, discs ----------
+var SURF = 2.6; // shallow surf band width outside the coastline
+var map = { rx: 10, ry: 10, bx: 10, by: 10, coast: [], pits: [], obs: [], spawns: [], seed: 0, discs: [], regions: [], grid: null, terr: null, radar: null, v2Area: 0, area: 0, hasCavern: false, hasLava: false };
+
+function pitPoly(cx, cy, rad, elong, rot, lava) {
   var n = 9 + Math.floor(rnd() * 5), pts = [], ph = rnd() * 6, ph2 = rnd() * 6;
   for (var i = 0; i < n; i++) {
     var a = i / n * Math.PI * 2;
@@ -77,7 +82,7 @@ function pitPoly(cx, cy, rad, elong, rot) {
     var lx = Math.cos(a) * rad * k * elong, ly = Math.sin(a) * rad * k / Math.sqrt(elong);
     pts.push({ x: cx + lx * Math.cos(rot) - ly * Math.sin(rot), y: cy + lx * Math.sin(rot) + ly * Math.cos(rot) });
   }
-  return { x: cx, y: cy, r: rad * elong * 1.3, pts: pts };
+  return { x: cx, y: cy, r: rad * elong * 1.3, pts: pts, lava: !!lava };
 }
 function inPoly(px, py, pts) {
   var inside = false;
@@ -92,9 +97,10 @@ function distToSeg(px, py, ax, ay, bx, by) {
   var t = l2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
   return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
 }
-function inPit(px, py, margin) {
+function inPitList(px, py, margin, lava) {
   for (var i = 0; i < map.pits.length; i++) {
     var p = map.pits[i];
+    if (!!p.lava !== lava) continue;
     if (Math.hypot(px - p.x, py - p.y) > p.r + margin + 0.5) continue;
     if (inPoly(px, py, p.pts)) return true;
     if (margin > 0) for (var k = 0; k < p.pts.length; k++) {
@@ -104,9 +110,29 @@ function inPit(px, py, margin) {
   }
   return false;
 }
-function inObs(px, py, margin) {
+function inPit(px, py, margin) { return inPitList(px, py, margin, false); }
+function inLava(px, py, margin) { return inPitList(px, py, margin, true); }
+
+// spatial hash for obstacles (caverns add many wall blocks)
+var HG = 4, obsHash = {};
+function hkey(ix, iy) { return ix * 100003 + iy; }
+function buildObsHash() {
+  obsHash = {};
   for (var i = 0; i < map.obs.length; i++) {
-    var o = map.obs[i];
+    var o = map.obs[i], R = obsRadius(o) + 0.2;
+    var x0 = Math.floor((o.x - R) / HG), x1 = Math.floor((o.x + R) / HG);
+    var y0 = Math.floor((o.y - R) / HG), y1 = Math.floor((o.y + R) / HG);
+    for (var ix = x0; ix <= x1; ix++) for (var iy = y0; iy <= y1; iy++) {
+      var k = hkey(ix, iy); (obsHash[k] || (obsHash[k] = [])).push(o);
+    }
+  }
+}
+function nearObs(px, py) { return obsHash[hkey(Math.floor(px / HG), Math.floor(py / HG))] || EMPTY; }
+var EMPTY = [];
+function inObs(px, py, margin) {
+  var list = nearObs(px, py);
+  for (var i = 0; i < list.length; i++) {
+    var o = list[i];
     if (o.kind === 'wall') {
       var dx = px - o.x, dy = py - o.y;
       var lx = dx * Math.cos(o.a) + dy * Math.sin(o.a), ly = -dx * Math.sin(o.a) + dy * Math.cos(o.a);
@@ -116,20 +142,41 @@ function inObs(px, py, margin) {
   }
   return false;
 }
-function edgeDist(px, py) { // approx distance to island edge (positive inside)
-  var e = Math.hypot(px / map.rx, py / map.ry);
-  return (1 - e) * Math.min(map.rx, map.ry);
-}
-function walkable(px, py, margin) {
-  return edgeDist(px, py) > margin + 0.6 && !inPit(px, py, margin) && !inObs(px, py, margin);
-}
 function obsRadius(o) { return o.kind === 'wall' ? Math.hypot(o.hw, o.hh) : o.r; }
 
+// signed distance to coastline, positive on land (grid lookup, bilinear)
+function coastSD(px, py) {
+  var g = map.grid; if (!g) return 10;
+  var fx = (px - g.x0) / g.cell, fy = (py - g.y0) / g.cell;
+  if (fx < 0 || fy < 0 || fx > g.nx - 1.001 || fy > g.ny - 1.001) return -99;
+  var ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+  var i00 = iy * g.nx + ix, i10 = i00 + 1, i01 = i00 + g.nx, i11 = i01 + 1;
+  var a = g.sd[i00] * (1 - tx) + g.sd[i10] * tx, b = g.sd[i01] * (1 - tx) + g.sd[i11] * tx;
+  return a * (1 - ty) + b * ty;
+}
+function edgeDist(px, py) { return coastSD(px, py); }
+function onLand(px, py) { return coastSD(px, py) > 0; }
+function inDeepWater(px, py) { return coastSD(px, py) < -SURF; }
+function inSurf(px, py) { var d = coastSD(px, py); return d <= 0 && d >= -SURF; }
+function walkable(px, py, margin) {
+  return coastSD(px, py) > margin + 0.3 && !inPit(px, py, margin) && !inLava(px, py, margin) && !inObs(px, py, margin);
+}
+
+// region lookup
+var RT = { beach: 0, forest: 1, rocky: 2, pits: 3, cavern: 4, grass: 5 };
+var RT_NAME = ['beach', 'forest', 'rocky', 'pits', 'cavern', 'grass'];
+function regionAt(px, py) {
+  var g = map.grid; if (!g) return 5;
+  var ix = Math.round((px - g.x0) / g.cell), iy = Math.round((py - g.y0) / g.cell);
+  if (ix < 0 || iy < 0 || ix >= g.nx || iy >= g.ny) return 5;
+  return g.reg[iy * g.nx + ix];
+}
+
 // BFS over a walkable grid; returns list of waypoints from a to b, or null
-function findPath(a, b) {
+function findPath(a, b, opt) {
   var cell = 0.9, m = 0.95;
-  var nx = Math.ceil(map.rx * 2 / cell) + 1, ny = Math.ceil(map.ry * 2 / cell) + 1;
-  var x0 = -map.rx - cell / 2, y0 = -map.ry - cell / 2;
+  var nx = Math.ceil(map.bx * 2 / cell) + 2, ny = Math.ceil(map.by * 2 / cell) + 2;
+  var x0 = -map.bx - cell, y0 = -map.by - cell;
   function idx(ix, iy) { return iy * nx + ix; }
   function cx(ix) { return x0 + ix * cell; }
   function cy(iy) { return y0 + iy * cell; }
@@ -158,78 +205,440 @@ function findPath(a, b) {
   return path;
 }
 function pathExists(a, b) { return !!findPath(a, b) || Math.hypot(a.x - b.x, a.y - b.y) < 1; }
-function pathExistsOld(a, b) {
-  var cell = 0.9, m = 0.95;
-  var nx = Math.ceil(map.rx * 2 / cell) + 1, ny = Math.ceil(map.ry * 2 / cell) + 1;
-  var x0 = -map.rx - cell / 2, y0 = -map.ry - cell / 2;
-  function idx(ix, iy) { return iy * nx + ix; }
-  function cx(ix) { return x0 + ix * cell; }
-  function cy(iy) { return y0 + iy * cell; }
-  var seen = new Uint8Array(nx * ny), q = [];
-  var sx = Math.round((a.x - x0) / cell), sy = Math.round((a.y - y0) / cell);
-  seen[idx(sx, sy)] = 1; q.push([sx, sy]);
-  var head = 0;
-  while (head < q.length) {
-    var c = q[head++], ix = c[0], iy = c[1];
-    if (Math.hypot(cx(ix) - b.x, cy(iy) - b.y) < cell * 1.2) return true;
-    for (var d = 0; d < 4; d++) {
-      var jx = ix + (d === 0 ? 1 : d === 1 ? -1 : 0), jy = iy + (d === 2 ? 1 : d === 3 ? -1 : 0);
-      if (jx < 0 || jy < 0 || jx >= nx || jy >= ny || seen[idx(jx, jy)]) continue;
-      seen[idx(jx, jy)] = 1;
-      if (walkable(cx(jx), cy(jy), m)) q.push([jx, jy]);
+
+// ---------- island shape ----------
+function polyArea(pts) {
+  var s = 0;
+  for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) s += (pts[j].x + pts[i].x) * (pts[j].y - pts[i].y);
+  return Math.abs(s / 2);
+}
+function makeCoast(targetArea) {
+  var N = 160, pts = [];
+  var h = [];
+  for (var k = 0; k < 5; k++) h.push({ f: 2 + k, amp: rr(0.05, 0.2) / (1 + k * 0.45), ph: rnd() * 6.28 });
+  var aspect = rr(0.72, 1.3), rot = rnd() * Math.PI;
+  // a couple of bays (dents) and maybe a peninsula bump
+  var feats = [];
+  var nb = 1 + Math.floor(rnd() * 3);
+  for (var b = 0; b < nb; b++) feats.push({ a: rnd() * 6.28, w: rr(0.25, 0.55), d: -rr(0.18, 0.36) });
+  if (rnd() < 0.6) feats.push({ a: rnd() * 6.28, w: rr(0.2, 0.4), d: rr(0.2, 0.42) });
+  for (var i = 0; i < N; i++) {
+    var a = i / N * Math.PI * 2, r = 1;
+    for (var q = 0; q < h.length; q++) r += h[q].amp * Math.sin(h[q].f * a + h[q].ph);
+    for (var f = 0; f < feats.length; f++) { var da = wrap(a - feats[f].a); r += feats[f].d * Math.exp(-(da * da) / (2 * feats[f].w * feats[f].w)); }
+    r = Math.max(r, 0.42);
+    var lx = Math.cos(a) * r * aspect, ly = Math.sin(a) * r / aspect;
+    pts.push({ x: lx * Math.cos(rot) - ly * Math.sin(rot), y: lx * Math.sin(rot) + ly * Math.cos(rot) });
+  }
+  var sc = Math.sqrt(targetArea / polyArea(pts));
+  var bx = 0, by = 0;
+  for (var j = 0; j < N; j++) { pts[j].x *= sc; pts[j].y *= sc; bx = Math.max(bx, Math.abs(pts[j].x)); by = Math.max(by, Math.abs(pts[j].y)); }
+  return { pts: pts, bx: bx, by: by };
+}
+function coastDistRaw(px, py) {
+  var pts = map.coast, best = 1e9;
+  for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    var d = distToSeg(px, py, pts[j].x, pts[j].y, pts[i].x, pts[i].y);
+    if (d < best) best = d;
+  }
+  return inPoly(px, py, pts) ? best : -best;
+}
+
+function buildGrid() {
+  var cell = 0.6;
+  var x0 = -map.bx - SURF - 3, y0 = -map.by - SURF - 3;
+  var nx = Math.ceil((map.bx * 2 + (SURF + 3) * 2) / cell) + 1, ny = Math.ceil((map.by * 2 + (SURF + 3) * 2) / cell) + 1;
+  var sd = new Float32Array(nx * ny), reg = new Uint8Array(nx * ny);
+  for (var iy = 0; iy < ny; iy++) for (var ix = 0; ix < nx; ix++) sd[iy * nx + ix] = coastDistRaw(x0 + ix * cell, y0 + iy * cell);
+  map.grid = { cell: cell, x0: x0, y0: y0, nx: nx, ny: ny, sd: sd, reg: reg };
+}
+
+// ---------- regions (Voronoi sites) ----------
+function buildRegions(forceCavern) {
+  var g = map.grid;
+  var sites = [];
+  var nSites = 7 + Math.floor(rnd() * 4);
+  for (var t = 0; t < 400 && sites.length < nSites; t++) {
+    var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
+    if (coastSD(x, y) < 1.5) continue;
+    var ok = true;
+    for (var i = 0; i < sites.length; i++) if (Math.hypot(x - sites[i].x, y - sites[i].y) < Math.min(map.bx, map.by) * 0.42) ok = false;
+    if (ok) sites.push({ x: x, y: y, cd: coastSD(x, y) });
+  }
+  // types: coastal sites -> beach; interior -> forest / rocky / pits / cavern / grass
+  var interiorTypes = ['forest', 'rocky', 'pits', 'forest', 'rocky', 'pits', 'cavern', 'grass'];
+  var beachN = 0;
+  for (var s = 0; s < sites.length; s++) {
+    if (sites[s].cd < 7.5 && rnd() < 0.85) { sites[s].type = 'beach'; beachN++; }
+  }
+  if (!beachN && sites.length) { var bi = 0; for (var s2 = 1; s2 < sites.length; s2++) if (sites[s2].cd < sites[bi].cd) bi = s2; sites[bi].type = 'beach'; }
+  var hasCav = false;
+  for (var s3 = 0; s3 < sites.length; s3++) {
+    if (sites[s3].type) continue;
+    var ty = interiorTypes[Math.floor(rnd() * interiorTypes.length)];
+    if (ty === 'cavern' && hasCav) ty = 'rocky';
+    if (ty === 'cavern') hasCav = true;
+    sites[s3].type = ty;
+  }
+  if (forceCavern && !hasCav) {
+    var best = -1;
+    for (var s4 = 0; s4 < sites.length; s4++) if (sites[s4].type !== 'beach' && (best < 0 || sites[s4].cd > sites[best].cd)) best = s4;
+    if (best >= 0) { sites[best].type = 'cavern'; hasCav = true; }
+  }
+  for (var s5 = 0; s5 < sites.length; s5++) sites[s5].ti = RT[sites[s5].type];
+  map.regions = sites;
+  map.hasCavern = hasCav;
+  // assign cells: nearest site, with a little noise for organic borders; blend factor to 2nd nearest
+  g.blend = new Float32Array(g.nx * g.ny);
+  g.reg2 = new Uint8Array(g.nx * g.ny);
+  var np1 = rnd() * 10, np2 = rnd() * 10;
+  for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
+    var id = iy * g.nx + ix;
+    if (g.sd[id] <= 0) { g.reg[id] = 5; continue; }
+    var px = g.x0 + ix * cell0(g), py = g.y0 + iy * g.cell;
+    var wx = px + 1.6 * Math.sin(py * 0.35 + np1) + 0.8 * Math.sin(py * 0.9 + np2);
+    var wy = py + 1.6 * Math.sin(px * 0.35 + np2) + 0.8 * Math.sin(px * 0.9 + np1);
+    var b1 = 1e9, b2 = 1e9, i1 = 0, i2 = 0;
+    for (var k = 0; k < sites.length; k++) {
+      var d = Math.hypot(wx - sites[k].x, wy - sites[k].y);
+      if (d < b1) { b2 = b1; i2 = i1; b1 = d; i1 = k; }
+      else if (d < b2) { b2 = d; i2 = k; }
+    }
+    g.reg[id] = sites[i1].ti; g.reg2[id] = sites[i2].ti;
+    g.blend[id] = clamp(1 - (b2 - b1) / 3.0, 0, 1) * 0.5; // combination blend near borders
+  }
+}
+function cell0(g) { return g.cell; }
+
+// ---------- cavern: maze of rock walls with carved corridors ----------
+function buildCavern() {
+  var g = map.grid;
+  // bounding box of cavern cells
+  var minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9, cnt = 0;
+  for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
+    var id = iy * g.nx + ix;
+    if (g.reg[id] === RT.cavern && g.sd[id] > 2.5) { var x = g.x0 + ix * g.cell, y = g.y0 + iy * g.cell; minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y); cnt++; }
+  }
+  if (cnt < 60) return false;
+  var P = 4.6, T = 0.6; // pitch, wall half-thickness; corridor ~3.4 wide
+  var nx = Math.floor((maxx - minx) / P), ny = Math.floor((maxy - miny) / P);
+  if (nx < 2 || ny < 2) return false;
+  var inC = [];
+  for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++) {
+    var cx = minx + (i + 0.5) * P, cy = miny + (j + 0.5) * P;
+    inC.push(regionAt(cx, cy) === RT.cavern && coastSD(cx, cy) > 3.0);
+  }
+  function at(i, j) { return j * nx + i; }
+  // maze via randomized DFS over cavern cells
+  var openR = new Uint8Array(nx * ny), openD = new Uint8Array(nx * ny), seen = new Uint8Array(nx * ny);
+  var cells = 0;
+  for (var s = 0; s < nx * ny; s++) {
+    if (!inC[s] || seen[s]) continue;
+    var stack = [s]; seen[s] = 1;
+    while (stack.length) {
+      var c = stack[stack.length - 1]; cells++;
+      var ci = c % nx, cj = (c - ci) / nx;
+      var nb = [];
+      if (ci + 1 < nx && inC[at(ci + 1, cj)] && !seen[at(ci + 1, cj)]) nb.push([at(ci + 1, cj), 'R']);
+      if (ci - 1 >= 0 && inC[at(ci - 1, cj)] && !seen[at(ci - 1, cj)]) nb.push([at(ci - 1, cj), 'L']);
+      if (cj + 1 < ny && inC[at(ci, cj + 1)] && !seen[at(ci, cj + 1)]) nb.push([at(ci, cj + 1), 'D']);
+      if (cj - 1 >= 0 && inC[at(ci, cj - 1)] && !seen[at(ci, cj - 1)]) nb.push([at(ci, cj - 1), 'U']);
+      if (!nb.length) { stack.pop(); continue; }
+      var pick = nb[Math.floor(rnd() * nb.length)], n = pick[0], dir = pick[1];
+      if (dir === 'R') openR[c] = 1; else if (dir === 'L') openR[n] = 1; else if (dir === 'D') openD[c] = 1; else openD[n] = 1;
+      seen[n] = 1; stack.push(n);
     }
   }
-  return false;
+  if (cells < 6) return false;
+  // a few loops so it isn't a pure dead-end maze
+  for (var l = 0; l < cells * 0.18; l++) {
+    var li = Math.floor(rnd() * nx), lj = Math.floor(rnd() * ny), lc = at(li, lj);
+    if (!inC[lc]) continue;
+    if (rnd() < 0.5 && li + 1 < nx && inC[at(li + 1, lj)]) openR[lc] = 1;
+    else if (lj + 1 < ny && inC[at(li, lj + 1)]) openD[lc] = 1;
+  }
+  var walls = [];
+  function wallV(x, y0, y1) { walls.push({ kind: 'wall', x: x, y: (y0 + y1) / 2, hw: (y1 - y0) / 2 + T, hh: T, a: Math.PI / 2, cav: true }); }
+  function wallH(y, x0, x1) { walls.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2 + T, hh: T, a: 0, cav: true }); }
+  var entr = [];
+  for (var jj = 0; jj < ny; jj++) for (var ii = 0; ii < nx; ii++) {
+    var id2 = at(ii, jj); if (!inC[id2]) continue;
+    var X0 = minx + ii * P, X1 = X0 + P, Y0 = miny + jj * P, Y1 = Y0 + P;
+    // right side
+    var rIn = ii + 1 < nx && inC[at(ii + 1, jj)];
+    if (rIn) { if (!openR[id2]) wallV(X1, Y0, Y1); }
+    else if (coastSD(X1 + 1.5, (Y0 + Y1) / 2) > 1.5) entr.push({ x: X1, y0: Y0, y1: Y1, v: true });
+    else wallV(X1, Y0, Y1);
+    // bottom side
+    var dIn = jj + 1 < ny && inC[at(ii, jj + 1)];
+    if (dIn) { if (!openD[id2]) wallH(Y1, X0, X1); }
+    else if (coastSD((X0 + X1) / 2, Y1 + 1.5) > 1.5) entr.push({ x: Y1, y0: X0, y1: X1, v: false });
+    else wallH(Y1, X0, X1);
+    // left border
+    if (ii === 0 || !inC[at(ii - 1, jj)]) {
+      if (coastSD(X0 - 1.5, (Y0 + Y1) / 2) > 1.5) entr.push({ x: X0, y0: Y0, y1: Y1, v: true }); else wallV(X0, Y0, Y1);
+    }
+    // top border
+    if (jj === 0 || !inC[at(ii, jj - 1)]) {
+      if (coastSD((X0 + X1) / 2, Y0 - 1.5) > 1.5) entr.push({ x: Y0, y0: X0, y1: X1, v: false }); else wallH(Y0, X0, X1);
+    }
+  }
+  // entrances: leave 2-4 boundary sides open (they are simply not walled)
+  if (entr.length > 4) { // wall some candidate entrances, keep a spread of open ones
+    var keep = 2 + Math.floor(rnd() * 3);
+    for (var e = 0; e < entr.length; e++) entr[e].k = rnd();
+    entr.sort(function (a, b) { return a.k - b.k; });
+    for (var e2 = keep; e2 < entr.length; e2++) { var en = entr[e2]; if (en.v) wallV(en.x, en.y0, en.y1); else wallH(en.x, en.y0, en.y1); }
+  }
+  for (var w = 0; w < walls.length; w++) map.obs.push(walls[w]);
+  map.cavernBox = { minx: minx, miny: miny, maxx: maxx, maxy: maxy };
+  return true;
+}
+
+function clearOfSpawns(x, y, R, sp, extra) {
+  for (var i = 0; i < sp.length; i++) if (Math.hypot(x - sp[i].x, y - sp[i].y) < R + extra) return false;
+  return true;
 }
 
 function genMap(s) {
   seed = s >>> 0; seedRng(seed);
   map.seed = seed;
-  map.rx = W / S0; map.ry = H / S0; // full size = 2 screens each way
-  var area = Math.PI * map.rx * map.ry;
-  var horiz = map.rx >= map.ry;
-  var sA = horiz ? { x: -map.rx * 0.72, y: 0 } : { x: 0, y: map.ry * 0.72 };
-  var sB = horiz ? { x: map.rx * 0.72, y: 0 } : { x: 0, y: -map.ry * 0.72 };
-  for (var attempt = 0; attempt < 40; attempt++) {
-    map.pits = []; map.obs = [];
-    var nPits = 3 + Math.floor(rnd() * 4);
-    for (var i = 0; i < nPits; i++) {
-      for (var t = 0; t < 30; t++) {
-        var a = rnd() * Math.PI * 2, e = Math.sqrt(rnd()) * 0.62;
-        var px = Math.cos(a) * map.rx * e, py = Math.sin(a) * map.ry * e;
-        var rad = rr(1.5, 3.2);
-        if (Math.hypot(px - sA.x, py - sA.y) < rad * 1.6 + 4 || Math.hypot(px - sB.x, py - sB.y) < rad * 1.6 + 4) continue;
-        var ok = true;
-        for (var j = 0; j < map.pits.length; j++) if (Math.hypot(px - map.pits[j].x, py - map.pits[j].y) < rad + map.pits[j].r + 2.5) ok = false;
-        if (!ok) continue;
-        map.pits.push(pitPoly(px, py, rad, rr(1, 1.7), rnd() * Math.PI));
-        break;
+  // v2 arena area = 4 screen areas; island ~3x that
+  map.v2Area = Math.PI * (W / S0) * (H / S0);
+  var target = map.v2Area * 3;
+  var c = makeCoast(target);
+  map.coast = c.pts; map.bx = c.bx; map.by = c.by; map.rx = c.bx; map.ry = c.by;
+  map.area = polyArea(c.pts);
+  buildGrid();
+  var horiz = W >= H;
+  var sA, sB, ok = false;
+  for (var attempt = 0; attempt < 30 && !ok; attempt++) {
+    buildRegions(attempt > 0 || seed % 3 !== 0);
+    map.pits = []; map.obs = []; map.cavernBox = null;
+    // spawns: far apart, on land, preferably open (not cavern)
+    var bestPair = null, bestD = -1;
+    for (var t = 0; t < 600; t++) {
+      var x1 = rr(-map.bx, map.bx), y1 = rr(-map.by, map.by);
+      if (coastSD(x1, y1) < 4 || regionAt(x1, y1) === RT.cavern) continue;
+      for (var t2 = 0; t2 < 3; t2++) {
+        var x2 = rr(-map.bx, map.bx), y2 = rr(-map.by, map.by);
+        if (coastSD(x2, y2) < 4 || regionAt(x2, y2) === RT.cavern) continue;
+        var d = Math.hypot(x1 - x2, y1 - y2);
+        // prefer separation along the long screen axis
+        var along = horiz ? Math.abs(x1 - x2) : Math.abs(y1 - y2);
+        d = d + along * 0.5;
+        if (d > bestD) { bestD = d; bestPair = [{ x: x1, y: y1 }, { x: x2, y: y2 }]; }
       }
     }
-    var nObs = Math.round(clamp(area / 150, 5, 14)) + Math.floor(rnd() * 3);
-    for (var k = 0; k < nObs; k++) {
-      for (var t2 = 0; t2 < 30; t2++) {
-        var a2 = rnd() * Math.PI * 2, e2 = Math.sqrt(rnd()) * 0.8;
-        var ox = Math.cos(a2) * map.rx * e2, oy = Math.sin(a2) * map.ry * e2;
-        var o;
-        var kind = rnd();
-        if (kind < 0.45) o = { kind: 'rock', x: ox, y: oy, r: rr(0.9, 2.1) };
-        else if (kind < 0.7) o = { kind: 'pillar', x: ox, y: oy, r: rr(0.7, 1.0) };
-        else o = { kind: 'wall', x: ox, y: oy, hw: rr(1.8, 4.2), hh: rr(0.35, 0.55), a: rnd() * Math.PI };
-        var R0 = obsRadius(o);
-        if (edgeDist(ox, oy) < R0 + 1.5) continue;
-        if (Math.hypot(ox - sA.x, oy - sA.y) < R0 + 3.5 || Math.hypot(ox - sB.x, oy - sB.y) < R0 + 3.5) continue;
-        if (inPit(ox, oy, R0 + 1.2)) continue;
-        var ok2 = true;
-        for (var q = 0; q < map.obs.length; q++) if (Math.hypot(ox - map.obs[q].x, oy - map.obs[q].y) < R0 + obsRadius(map.obs[q]) + 2.2) ok2 = false;
-        if (!ok2) continue;
-        map.obs.push(o);
-        break;
+    if (!bestPair) continue;
+    sA = bestPair[0]; sB = bestPair[1];
+    if (horiz ? sA.x > sB.x : sA.y < sB.y) { var tmp = sA; sA = sB; sB = tmp; }
+    var sp = [sA, sB];
+    var g = map.grid;
+    // cavern walls
+    map.hasCavernBuilt = map.hasCavern ? buildCavern() : false;
+    buildObsHash();
+    // scatter contents by region over land grid samples
+    var step = 2.2;
+    for (var y = -map.by; y < map.by; y += step) for (var x = -map.bx; x < map.bx; x += step) {
+      var px = x + rr(0, step), py = y + rr(0, step);
+      var cd = coastSD(px, py);
+      if (cd < 1.2) continue;
+      var rg = regionAt(px, py);
+      if (rg === RT.cavern) continue;
+      if (!clearOfSpawns(px, py, 0, sp, 4.5)) continue;
+      var r = rnd();
+      if (rg === RT.forest) {
+        if (r < 0.62) addCircle('tree', px, py, rr(0.75, 1.25), sp);
+      } else if (rg === RT.rocky) {
+        if (r < 0.42) addCircle('rock', px, py, rr(0.6, 2.4), sp);
+      } else if (rg === RT.pits) {
+        if (r < 0.2) addPit(px, py, rr(1.4, 3.0), false, sp);
+        else if (r < 0.3) addCircle('rock', px, py, rr(0.7, 1.5), sp);
+      } else if (rg === RT.beach) {
+        if (r < 0.05) addCircle('rock', px, py, rr(0.6, 1.2), sp);
+      } else {
+        if (r < 0.08) addCircle('rock', px, py, rr(0.7, 1.6), sp);
+        else if (r < 0.13) addCircle('tree', px, py, rr(0.8, 1.2), sp);
       }
     }
-    if (walkable(sA.x, sA.y, 1.6) && walkable(sB.x, sB.y, 1.6) && pathExists(sA, sB)) break;
+    // lava pits: some maps
+    map.hasLava = false;
+    if (rnd() < 0.65) {
+      var nl = 1 + Math.floor(rnd() * 3);
+      for (var l = 0; l < nl; l++) for (var lt = 0; lt < 40; lt++) {
+        var lx = rr(-map.bx, map.bx), ly = rr(-map.by, map.by);
+        var lr = regionAt(lx, ly);
+        if (coastSD(lx, ly) < 4 || lr === RT.cavern || lr === RT.beach) continue;
+        if (addPit(lx, ly, rr(1.3, 2.4), true, sp)) { map.hasLava = true; break; }
+      }
+    }
+    buildObsHash();
+    if (walkable(sA.x, sA.y, 1.6) && walkable(sB.x, sB.y, 1.6) && pathExists(sA, sB)) ok = true;
+  }
+  if (!ok) { // last resort: strip obstacles
+    map.obs = []; map.pits = []; buildObsHash();
   }
   map.spawns = [sA, sB];
+  placeDiscs();
+  buildTerrain();
+  buildRadar();
+}
+function addCircle(kind, x, y, r, sp) {
+  if (coastSD(x, y) < r + 1.0) return false;
+  if (!clearOfSpawns(x, y, r, sp, 3.5)) return false;
+  if (inPit(x, y, r + 1.0) || inLava(x, y, r + 1.0)) return false;
+  if (inObs(x, y, r + (kind === 'tree' ? 0.9 : 0.7))) return false;
+  map.obs.push({ kind: kind, x: x, y: y, r: r });
+  buildObsHash();
+  return true;
+}
+function addPit(x, y, rad, lava, sp) {
+  if (coastSD(x, y) < rad * 1.6 + 2.0) return false;
+  if (!clearOfSpawns(x, y, rad * 1.6, sp, 4)) return false;
+  for (var j = 0; j < map.pits.length; j++) if (Math.hypot(x - map.pits[j].x, y - map.pits[j].y) < rad + map.pits[j].r + 2.2) return false;
+  if (inObs(x, y, rad * 1.5 + 0.8)) return false;
+  map.pits.push(pitPoly(x, y, rad, rr(1, 1.7), rnd() * Math.PI, lava));
+  return true;
+}
+
+// ---------- hidden discs ----------
+function placeDiscs() {
+  map.discs = [];
+  var n = 2 + Math.floor(rnd() * 3);
+  var cands = [];
+  for (var t = 0; t < 900; t++) {
+    var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
+    if (!walkable(x, y, 1.3)) continue;
+    var ds = Math.min(Math.hypot(x - map.spawns[0].x, y - map.spawns[0].y), Math.hypot(x - map.spawns[1].x, y - map.spawns[1].y));
+    if (ds < 12) continue;
+    var rg = regionAt(x, y);
+    var score = ds * 0.05 + rnd() * 2;
+    if (rg === RT.forest) score += 4;
+    if (rg === RT.cavern) score += 4;
+    var cd = coastSD(x, y);
+    if (cd < 5) score += 2.5; // tucked near the coast / corners
+    if (rg === RT.beach) score -= 2;
+    cands.push({ x: x, y: y, score: score });
+  }
+  cands.sort(function (a, b) { return b.score - a.score; });
+  for (var i = 0; i < cands.length && map.discs.length < n; i++) {
+    var c = cands[i], ok = true;
+    for (var j = 0; j < map.discs.length; j++) if (Math.hypot(c.x - map.discs[j].x, c.y - map.discs[j].y) < 14) ok = false;
+    if (ok && !pathExists(map.spawns[0], c)) ok = false;
+    if (ok) map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25 });
+  }
+}
+
+// ---------- cached terrain ----------
+var REG_COL = [[196, 178, 124], [58, 88, 46], [118, 112, 100], [100, 104, 60], [44, 42, 40], [104, 110, 64]];
+function buildTerrain() {
+  var g = map.grid;
+  var ppu = 7;
+  var wW = (g.nx - 1) * g.cell, wH = (g.ny - 1) * g.cell;
+  var tc = document.createElement('canvas');
+  tc.width = Math.ceil(wW * ppu); tc.height = Math.ceil(wH * ppu);
+  var t = tc.getContext('2d');
+  t.scale(ppu, ppu); t.translate(-g.x0, -g.y0);
+  // deep water base
+  t.fillStyle = '#123040'; t.fillRect(g.x0, g.y0, wW, wH);
+  function coastPath() { t.beginPath(); for (var i = 0; i < map.coast.length; i++) { var p = map.coast[i]; if (i === 0) t.moveTo(p.x, p.y); else t.lineTo(p.x, p.y); } t.closePath(); }
+  // smooth surf band: outer edge, mid, inner
+  t.lineJoin = 'round';
+  coastPath(); t.strokeStyle = '#2a5a6e'; t.lineWidth = SURF * 2; t.stroke();
+  coastPath(); t.strokeStyle = '#3f7a8c'; t.lineWidth = SURF * 1.2; t.stroke();
+  coastPath(); t.strokeStyle = '#5a96a4'; t.lineWidth = SURF * 0.5; t.stroke();
+  coastPath(); t.fillStyle = '#686e40'; t.fill();
+  t.save(); coastPath(); t.clip();
+  // cells: surf band + region tints with blend
+  var cs = g.cell + 0.02;
+  for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
+    var id = iy * g.nx + ix, sd = g.sd[id];
+    var x = g.x0 + ix * g.cell - g.cell / 2, y = g.y0 + iy * g.cell - g.cell / 2;
+    if (sd <= 0.3) continue;
+    {
+      var c1 = REG_COL[g.reg[id]], c2 = REG_COL[g.reg2[id]], b = g.blend[id];
+      // wet sand right at the coast
+      var wet = sd < 1.0 ? 0.35 : 0;
+      var rr0 = c1[0] * (1 - b) + c2[0] * b, gg = c1[1] * (1 - b) + c2[1] * b, bb = c1[2] * (1 - b) + c2[2] * b;
+      rr0 = rr0 * (1 - wet) + 150 * wet; gg = gg * (1 - wet) + 160 * wet; bb = bb * (1 - wet) + 130 * wet;
+      t.fillStyle = 'rgb(' + Math.round(rr0) + ',' + Math.round(gg) + ',' + Math.round(bb) + ')';
+    }
+    t.fillRect(x, y, cs, cs);
+  }
+  t.restore();
+  // coastline outline
+  coastPath(); t.strokeStyle = 'rgba(235,225,190,0.45)'; t.lineWidth = 0.3; t.stroke();
+  // faint grid on land
+  t.save(); t.beginPath();
+  for (var q = 0; q < map.coast.length; q++) { var pc = map.coast[q]; if (q === 0) t.moveTo(pc.x, pc.y); else t.lineTo(pc.x, pc.y); }
+  t.closePath(); t.clip();
+  t.strokeStyle = 'rgba(20,30,15,0.10)'; t.lineWidth = 1 / ppu;
+  t.beginPath();
+  for (var gx = -map.bx; gx < map.bx; gx += 1.5) { t.moveTo(gx, -map.by); t.lineTo(gx, map.by); }
+  for (var gy = -map.by; gy < map.by; gy += 1.5) { t.moveTo(-map.bx, gy); t.lineTo(map.bx, gy); }
+  t.stroke();
+  t.restore();
+  // pits and lava
+  for (var pi = 0; pi < map.pits.length; pi++) {
+    var pt = map.pits[pi];
+    t.beginPath(); for (var a = 0; a < pt.pts.length; a++) { if (a === 0) t.moveTo(pt.pts[a].x, pt.pts[a].y); else t.lineTo(pt.pts[a].x, pt.pts[a].y); } t.closePath();
+    if (pt.lava) {
+      t.fillStyle = 'rgba(255,120,30,0.35)'; t.fill();
+      t.save(); t.translate(pt.x, pt.y); t.scale(0.9, 0.9); t.translate(-pt.x, -pt.y);
+      t.beginPath(); for (var a2 = 0; a2 < pt.pts.length; a2++) { if (a2 === 0) t.moveTo(pt.pts[a2].x, pt.pts[a2].y); else t.lineTo(pt.pts[a2].x, pt.pts[a2].y); } t.closePath();
+      t.fillStyle = '#e2501a'; t.fill();
+      t.strokeStyle = '#ffb040'; t.lineWidth = 0.18; t.stroke();
+      t.restore();
+    } else {
+      t.fillStyle = '#8a7a52'; t.fill();
+      t.save(); t.translate(pt.x, pt.y); t.scale(0.9, 0.9); t.translate(-pt.x, -pt.y);
+      t.beginPath(); for (var a3 = 0; a3 < pt.pts.length; a3++) { if (a3 === 0) t.moveTo(pt.pts[a3].x, pt.pts[a3].y); else t.lineTo(pt.pts[a3].x, pt.pts[a3].y); } t.closePath();
+      t.fillStyle = '#0a141a'; t.fill();
+      t.restore();
+    }
+  }
+  // obstacles
+  for (var k2 = 0; k2 < map.obs.length; k2++) {
+    var o = map.obs[k2];
+    if (o.kind === 'wall') {
+      t.save(); t.translate(o.x, o.y); t.rotate(o.a);
+      t.fillStyle = o.cav ? '#5a5248' : '#5d564b'; t.strokeStyle = '#221e1a'; t.lineWidth = 2 / ppu;
+      t.fillRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2); t.strokeRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2);
+      t.restore();
+    } else if (o.kind === 'tree') {
+      t.beginPath(); t.arc(o.x + 0.2, o.y + 0.25, o.r * 1.15, 0, Math.PI * 2); t.fillStyle = 'rgba(0,0,0,0.28)'; t.fill();
+      t.beginPath(); t.arc(o.x, o.y, o.r * 1.15, 0, Math.PI * 2); t.fillStyle = '#24401f'; t.fill();
+      t.beginPath(); t.arc(o.x - o.r * 0.2, o.y - o.r * 0.2, o.r * 0.75, 0, Math.PI * 2); t.fillStyle = '#345a2a'; t.fill();
+      t.beginPath(); t.arc(o.x, o.y, o.r * 0.22, 0, Math.PI * 2); t.fillStyle = '#4a3522'; t.fill();
+    } else {
+      t.beginPath(); t.arc(o.x + 0.15, o.y + 0.2, o.r, 0, Math.PI * 2); t.fillStyle = 'rgba(0,0,0,0.22)'; t.fill();
+      t.beginPath(); t.arc(o.x, o.y, o.r, 0, Math.PI * 2); t.fillStyle = '#6b655c'; t.fill(); t.strokeStyle = '#34302a'; t.lineWidth = 2 / ppu; t.stroke();
+      if (o.r > 1.6) { t.beginPath(); t.arc(o.x, o.y, o.r * 0.6, 0, Math.PI * 2); t.strokeStyle = '#5a554c'; t.stroke(); }
+    }
+  }
+  map.terr = { c: tc, ppu: ppu, x0: g.x0, y0: g.y0 };
+}
+function buildRadar() {
+  var g = map.grid;
+  var rc = document.createElement('canvas');
+  var ppu = 2.2;
+  rc.width = Math.ceil((g.nx - 1) * g.cell * ppu); rc.height = Math.ceil((g.ny - 1) * g.cell * ppu);
+  var t = rc.getContext('2d');
+  t.scale(ppu, ppu); t.translate(-g.x0, -g.y0);
+  var st = 2; // low resolution: every 2nd cell
+  for (var iy = 0; iy < g.ny; iy += st) for (var ix = 0; ix < g.nx; ix += st) {
+    var id = iy * g.nx + ix, sd = g.sd[id];
+    if (sd <= -SURF) continue;
+    if (sd <= 0) t.fillStyle = '#2f6276';
+    else { var c = REG_COL[g.reg[id]]; t.fillStyle = 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')'; }
+    t.fillRect(g.x0 + ix * g.cell - g.cell / 2, g.y0 + iy * g.cell - g.cell / 2, g.cell * st + 0.05, g.cell * st + 0.05);
+  }
+  t.beginPath();
+  for (var i = 0; i < map.coast.length; i++) { var p = map.coast[i]; if (i === 0) t.moveTo(p.x, p.y); else t.lineTo(p.x, p.y); }
+  t.closePath(); t.strokeStyle = '#e8dcc0'; t.lineWidth = 0.5; t.stroke();
+  for (var pi = 0; pi < map.pits.length; pi++) { var pt = map.pits[pi]; t.beginPath(); t.arc(pt.x, pt.y, pt.r * 0.6, 0, 7); t.fillStyle = pt.lava ? '#ff6a20' : '#0a141a'; t.fill(); }
+  map.radar = { c: rc, ppu: ppu, x0: g.x0, y0: g.y0 };
 }
 
 // ---------- fighters ----------
@@ -246,8 +655,8 @@ function makeFighter(sp, face, isAI) {
     bashT: 0, bashCd: 0, hitCd: 0, prevHead: null, axeSpeed: 0,
     head: true, armL: true, armR: true, torso: 0, hits: 0, flash: 0,
     alive: true, falling: false, fallT: 0, fallWhy: '', knockT: 0, stunT: 0,
-    shieldMode: false, bashReq: false, mv: { x: 0, y: 0, m: 0 }, trail: [], isAI: isAI,
-    ai: isAI ? { thinkT: 0, mvx: 0, mvy: 0, circleDir: rnd() < 0.5 ? 1 : -1, circleT: rr(1, 2.5), phase: 'idle', phaseT: 0, side: 1, guardT: 0, retreatT: 0, coolT: rr(0.3, 0.8), seenSwing: 0, stuckT: 0, lastX: sp.x, lastY: sp.y, avoidSide: 1 } : null
+    shieldMode: false, bashReq: false, disc: null, mountCd: 0, dismountReq: false, mv: { x: 0, y: 0, m: 0 }, trail: [], isAI: isAI,
+    ai: isAI ? { thinkT: 0, mvx: 0, mvy: 0, circleDir: rnd() < 0.5 ? 1 : -1, circleT: rr(1, 2.5), phase: 'idle', phaseT: 0, side: 1, guardT: 0, retreatT: 0, coolT: rr(0.3, 0.8), seenSwing: 0, stuckT: 0, lastX: sp.x, lastY: sp.y, avoidSide: 1, flee: false, discGoal: null, discT: 0, discPlan: 0 } : null
   };
 }
 
@@ -257,7 +666,7 @@ function startRound(newSeed) {
   var f0 = Math.atan2(s1.y - s0.y, s1.x - s0.x);
   P = makeFighter(s0, f0, false);
   A = makeFighter(s1, f0 + Math.PI, true);
-  parts = []; splashes = [];
+  parts = []; splashes = []; rings = []; pendingBash = 0; lastShieldTap = -9;
   round = { over: false, text: '', t: 0, winner: null };
   simTime = 0;
   cam.x = (P.x + A.x) / 2; cam.y = (P.y + A.y) / 2; cam.zoom = targetZoom();
@@ -271,6 +680,7 @@ var shieldHeld = false, shieldDownAt = 0;
 var keys = {}, mouse = { x: 0, y: 0, has: false }, rmb = false;
 var useTouch = false;
 
+function inDiscBtn(x, y) { var dx = x - discBtn.x, dy = y - discBtn.y; return dx * dx + dy * dy < (discBtn.r * 1.3) * (discBtn.r * 1.3); }
 function inShieldBtn(x, y) { var dx = x - shieldBtn.x, dy = y - shieldBtn.y; return dx * dx + dy * dy < (shieldBtn.r * 1.35) * (shieldBtn.r * 1.35); }
 
 cv.addEventListener('pointerdown', function (e) {
@@ -283,6 +693,7 @@ cv.addEventListener('pointerdown', function (e) {
     if (e.button === 2) rmb = true;
     return;
   }
+  if (inDiscBtn(e.clientX, e.clientY)) { requestDismount(P); return; }
   if (inShieldBtn(e.clientX, e.clientY)) {
     shieldPtrs[e.pointerId] = performance.now();
     if (!shieldHeld) { shieldHeld = true; shieldDownAt = performance.now(); }
@@ -302,7 +713,12 @@ function releaseShield(id) {
   delete shieldPtrs[id];
   if (Object.keys(shieldPtrs).length === 0 && shieldHeld) {
     shieldHeld = false;
-    if (performance.now() - shieldDownAt < 200) P.bashReq = true;
+    if (performance.now() - shieldDownAt < 200) {
+      var now = performance.now() / 1000;
+      if (P.disc && now - lastShieldTap < 0.34) { requestDismount(P); pendingBash = 0; lastShieldTap = -9; }
+      else if (P.disc) { pendingBash = 0.34; lastShieldTap = now; } // wait to see if a double-tap follows
+      else P.bashReq = true;
+    }
   }
   return true;
 }
@@ -315,7 +731,7 @@ cv.addEventListener('pointerup', pointerUp);
 cv.addEventListener('pointercancel', pointerUp);
 cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
-window.addEventListener('keydown', function (e) { keys[e.key.toLowerCase()] = true; if (e.key === 'Shift') e.preventDefault(); });
+window.addEventListener('keydown', function (e) { keys[e.key.toLowerCase()] = true; if (e.key === 'Shift') e.preventDefault(); if (e.key.toLowerCase() === 'e' || e.key === ' ') { e.preventDefault(); if (!e.repeat) requestDismount(P); } });
 window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
 window.addEventListener('blur', function () { keys = {}; sticks.L = sticks.R = null; shieldPtrs = {}; shieldHeld = false; rmb = false; });
 
@@ -340,22 +756,158 @@ function stickVec(st) {
 function doBash(f) {
   if (f.bashCd > 0 || !f.armL || f.falling || !f.alive) return;
   f.bashT = 0.22; f.bashCd = 0.5;
-  f.vx += Math.cos(f.face) * 7; f.vy += Math.sin(f.face) * 7;
+  var b = f.disc || f;
+  b.vx += Math.cos(f.face) * 7; b.vy += Math.sin(f.face) * 7;
+}
+
+
+
+// ---------- discs ----------
+var rings = []; var pendingBash = 0, lastShieldTap = -9;
+function discUnder(f) {
+  for (var i = 0; i < map.discs.length; i++) {
+    var d = map.discs[i];
+    if (!d.rider && Math.hypot(f.x - d.x, f.y - d.y) < 1.3) return d;
+  }
+  return null;
+}
+function mountDisc(f, d) {
+  d.rider = f; f.disc = d; f.mountCd = 0;
+  d.vx = f.vx * 0.6; d.vy = f.vy * 0.6;
+  f.x = d.x; f.y = d.y;
+  stats.mounts++;
+}
+function dismount(f, thrown) {
+  var d = f.disc; if (!d) return;
+  d.rider = null; f.disc = null; f.mountCd = 0.9;
+  f.vx = d.vx * (thrown ? 0.8 : 0.3); f.vy = d.vy * (thrown ? 0.8 : 0.3);
+  d.vx *= 0.3; d.vy *= 0.3;
+  // step off beside the disc if possible (not when thrown)
+  if (!thrown) {
+    var bx = -Math.cos(f.face), by = -Math.sin(f.face);
+    var tx = d.x + bx * 1.6, ty = d.y + by * 1.6;
+    if (hazardAt(tx, ty) === null && !inObs(tx, ty, 0.9) && coastSD(tx, ty) > -SURF) { f.x = tx; f.y = ty; }
+  }
+  checkHazards(f);
+}
+function hazardAt(x, y) {
+  if (inDeepWater(x, y)) return 'water';
+  if (inLava(x, y, -0.15)) return 'lava';
+  if (inPit(x, y, -0.15)) return 'pit';
+  return null;
+}
+function checkHazards(f) {
+  if (f.disc || f.falling || !f.alive) return;
+  var h = hazardAt(f.x, f.y);
+  if (h) startFall(f, h);
+}
+function requestDismount(f) { if (f.disc && !f.falling) f.dismountReq = true; }
+
+function collideDisc(d) {
+  var br = 1.0;
+  var list = [];
+  for (var ix = -1; ix <= 1; ix++) for (var iy = -1; iy <= 1; iy++) {
+    var l = obsHash[hkey(Math.floor(d.x / HG) + ix, Math.floor(d.y / HG) + iy)] || EMPTY;
+    for (var q = 0; q < l.length; q++) if (list.indexOf(l[q]) < 0) list.push(l[q]);
+  }
+  for (var i = 0; i < list.length; i++) {
+    var o = list[i];
+    if (o.kind === 'wall') {
+      var dx = d.x - o.x, dy = d.y - o.y;
+      var ca = Math.cos(o.a), sa = Math.sin(o.a);
+      var lx = dx * ca + dy * sa, ly = -dx * sa + dy * ca;
+      var qx = clamp(lx, -o.hw, o.hw), qy = clamp(ly, -o.hh, o.hh);
+      var ex = lx - qx, ey = ly - qy, dd = Math.hypot(ex, ey);
+      var nx, ny, push;
+      if (dd > 0.0001) { if (dd >= br) continue; nx = ex / dd; ny = ey / dd; push = br - dd; }
+      else { if (o.hw - Math.abs(lx) < o.hh - Math.abs(ly)) { nx = lx >= 0 ? 1 : -1; ny = 0; push = o.hw - Math.abs(lx) + br; } else { nx = 0; ny = ly >= 0 ? 1 : -1; push = o.hh - Math.abs(ly) + br; } }
+      var wx = nx * ca - ny * sa, wy = nx * sa + ny * ca;
+      d.x += wx * push; d.y += wy * push;
+      var vn = d.vx * wx + d.vy * wy;
+      if (vn < 0) { d.vx -= vn * 1.3 * wx; d.vy -= vn * 1.3 * wy; }
+    } else {
+      var ddx = d.x - o.x, ddy = d.y - o.y, dl = Math.hypot(ddx, ddy), minD = o.r + br;
+      if (dl < minD) {
+        var ux = dl > 0.0001 ? ddx / dl : 1, uy = dl > 0.0001 ? ddy / dl : 0;
+        d.x = o.x + ux * minD; d.y = o.y + uy * minD;
+        var vn2 = d.vx * ux + d.vy * uy;
+        if (vn2 < 0) { d.vx -= vn2 * 1.3 * ux; d.vy -= vn2 * 1.3 * uy; }
+      }
+    }
+  }
+}
+function stepDiscs(dt) {
+  for (var i = 0; i < map.discs.length; i++) {
+    var d = map.discs[i];
+    if (d.rider) continue;
+    // free discs drift to a stop
+    var fr = Math.exp(-3 * dt); d.vx *= fr; d.vy *= fr;
+    d.x += d.vx * dt; d.y += d.vy * dt;
+    collideDisc(d);
+  }
+}
+
+
+// ---------- gamepad (standard mapping: DualSense / DualShock 4 over Bluetooth) ----------
+var gp = { connected: false, lx: 0, ly: 0, lm: 0, rx: 0, ry: 0, rm: 0, shield: false, prevShield: false, shieldDownAt: 0, prevDis: false, prevNew: false, prevReset: false, index: -1 };
+var GP_DZ = 0.15;
+function gpStick(x, y) {
+  var d = Math.hypot(x, y);
+  if (d < GP_DZ) return { x: 0, y: 0, m: 0 };
+  var m = Math.min(1, (d - GP_DZ) / (1 - GP_DZ));
+  return { x: x / d * m, y: y / d * m, m: m };
+}
+function pollGamepad() {
+  var pads = null;
+  try { pads = navigator.getGamepads ? navigator.getGamepads() : null; } catch (e) { pads = null; }
+  var pad = null;
+  if (pads) for (var i = 0; i < pads.length; i++) { var q = pads[i]; if (q && q.connected !== false && q.axes && q.axes.length >= 2) { pad = q; break; } }
+  if (!pad) { gp.connected = false; gp.lm = gp.rm = 0; gp.shield = false; gp.prevShield = false; return; }
+  gp.connected = true;
+  var L = gpStick(pad.axes[0] || 0, pad.axes[1] || 0);
+  var R = gpStick(pad.axes.length > 2 ? (pad.axes[2] || 0) : 0, pad.axes.length > 3 ? (pad.axes[3] || 0) : 0);
+  gp.lx = L.x; gp.ly = L.y; gp.lm = L.m; gp.rx = R.x; gp.ry = R.y; gp.rm = R.m;
+  function btn(n) { var b = pad.buttons && pad.buttons[n]; return !!b && (b.pressed || b.value > 0.4); }
+  var shield = btn(4) || btn(6); // L1 or L2
+  var now = performance.now();
+  if (shield && !gp.prevShield) gp.shieldDownAt = now;
+  if (!shield && gp.prevShield && now - gp.shieldDownAt < 200) P.bashReq = true;
+  gp.prevShield = shield;
+  gp.shield = shield;
+  var dis = btn(5) || btn(1); // R1 or Circle
+  if (dis && !gp.prevDis) requestDismount(P);
+  gp.prevDis = dis;
+  var nm = btn(9); // Options / Start
+  if (nm && !gp.prevNew) startRound(randomSeed());
+  gp.prevNew = nm;
+  var rs = btn(8); // Share / Create
+  if (rs && !gp.prevReset) { score.p = 0; score.a = 0; startRound(randomSeed()); }
+  gp.prevReset = rs;
 }
 
 // ---------- camera ----------
-var cam = { x: 0, y: 0, zoom: 20 };
-function targetZoom() {
+var cam = { x: 0, y: 0, zoom: 20, followPlayer: false };
+function fitZoom() {
   var pad = 7;
   var dx = Math.abs(P.x - A.x) + pad, dy = Math.abs(P.y - A.y) + pad;
-  var z = Math.min(W / dx, H / dy);
+  return Math.min(W / dx, H / dy);
+}
+function zoomFloor() { return S0 * 0.62; } // readable cap on zoom-out
+function targetZoom() {
   var zMax = S0 * 1.2;
-  var zMin = Math.min(W / (map.rx * 2 + 5), H / (map.ry * 2 + 5));
-  return clamp(z, Math.min(zMin, zMax), zMax);
+  var z = fitZoom();
+  cam.followPlayer = z < zoomFloor() && !round.over;
+  return clamp(z, Math.min(zoomFloor(), zMax), zMax);
 }
 function updateCam(dt) {
   var tz = targetZoom();
-  var tx = (P.x + A.x) / 2, ty = (P.y + A.y) / 2;
+  var tx, ty;
+  if (cam.followPlayer && P.alive) {
+    // look a bit ahead toward the AI
+    var dx = A.x - P.x, dy = A.y - P.y, dl = Math.hypot(dx, dy) || 1;
+    var lead = Math.min(dl * 0.25, (Math.min(W, H) / tz) * 0.18);
+    tx = P.x + dx / dl * lead; ty = P.y + dy / dl * lead;
+  } else { tx = (P.x + A.x) / 2; ty = (P.y + A.y) / 2; }
   cam.zoom += (tz - cam.zoom) * (1 - Math.exp(-3 * dt));
   cam.x += (tx - cam.x) * (1 - Math.exp(-4 * dt));
   cam.y += (ty - cam.y) * (1 - Math.exp(-4 * dt));
@@ -404,6 +956,8 @@ function splash(x, y, n, big) {
 function startFall(f, why) {
   if (f.falling || !f.alive) return;
   f.falling = true; f.fallT = 0; f.fallWhy = why;
+  if (f.disc) { f.disc.rider = null; f.disc = null; }
+  if (why === 'water') rings.push({ x: f.x, y: f.y, t: 0, kind: 'water' });
   f.vx = 0; f.vy = 0;
 }
 function kill(f) { if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
@@ -418,6 +972,18 @@ function sever(v, name, p, hx, hy, att) {
 }
 
 function knock(v, nx, ny, imp) {
+  if (v.disc) {
+    if (imp >= 5.0) { // strong hit throws the rider off the disc
+      dismount(v, true);
+      v.vx += nx * imp; v.vy += ny * imp;
+      v.knockT = 0.45;
+      checkHazards(v);
+      return;
+    }
+    v.disc.vx += nx * imp * 0.8; v.disc.vy += ny * imp * 0.8;
+    v.knockT = 0.45;
+    return;
+  }
   v.vx += nx * imp; v.vy += ny * imp;
   v.knockT = 0.45;
 }
@@ -491,12 +1057,14 @@ function playerCommands() {
   var mv = stickVec(sticks.L);
   var kx = (keys.d ? 1 : 0) - (keys.a ? 1 : 0), ky = (keys.s ? 1 : 0) - (keys.w ? 1 : 0);
   if (kx || ky) { var kl = Math.hypot(kx, ky); mv = { x: kx / kl, y: ky / kl, m: 1 }; }
+  if (gp.connected && gp.lm > 0 && !(kx || ky) && !sticks.L) mv = { x: gp.lx, y: gp.ly, m: gp.lm };
   P.mv = mv;
-  var shieldMode = (shieldHeld || keys.shift || rmb) && P.armL;
+  var shieldMode = (shieldHeld || keys.shift || rmb || (gp.connected && gp.shield)) && P.armL;
   P.shieldMode = shieldMode;
   var aim = null;
   var rv = stickVec(sticks.R);
   if (rv.m > 0) aim = Math.atan2(rv.y, rv.x);
+  else if (gp.connected && gp.rm > 0) aim = Math.atan2(gp.ry, gp.rx);
   else if (!useTouch && mouse.has) {
     var mw = s2w(mouse.x, mouse.y);
     var mdx = mw.x - P.x, mdy = mw.y - P.y;
@@ -506,6 +1074,8 @@ function playerCommands() {
   if (P.bashReq) { doBash(P); P.bashHit = false; P.bashReq = false; }
 }
 
+
+function norm2(x, y) { var l = Math.hypot(x, y); return l < 0.001 ? { x: 0, y: 0 } : { x: x / l, y: y / l }; }
 // ---------- AI ----------
 function hazardAhead(f, dx, dy, dist) {
   // returns true if moving along (dx,dy) for dist leads to pit/edge/obstacle trouble
@@ -541,17 +1111,56 @@ function safeDir(f, dx, dy, dist) {
 function aiThink(f, o, dt) {
   var ai = f.ai;
   var dx = o.x - f.x, dy = o.y - f.y, dist = Math.hypot(dx, dy) || 0.001;
+  // crippled (lost axe arm) or badly hurt: flee from the player
+  var badly = !f.armR || f.torso >= 3 || f.hits >= 6;
+  if (badly) ai.flee = true; else if (f.armR && f.torso < 2 && f.hits < 4) ai.flee = false;
+  var fleeing = ai.flee;
+  // look for a free disc now and then (fleeing: escape; chasing: ride-by attacks)
+  ai.discT -= dt;
+  if (ai.discT <= 0) {
+    ai.discT = 0.6;
+    ai.discGoal = null;
+    if (!f.disc && f.mountCd <= 0) {
+      var bestD = null, bestS = 1e9;
+      for (var di = 0; di < map.discs.length; di++) {
+        var dd0 = map.discs[di]; if (dd0.rider) continue;
+        var dA = Math.hypot(dd0.x - f.x, dd0.y - f.y);
+        if (dA < bestS) { bestS = dA; bestD = dd0; }
+      }
+      if (bestD) {
+        var dP = Math.hypot(bestD.x - o.x, bestD.y - o.y);
+        if (fleeing && bestS < 40 && (dP > bestS * 0.6 || bestS < 8)) ai.discGoal = bestD;
+        else if (!fleeing && bestS < 16 && dist > 9 && bestS < dist * 0.7 && ai.wantDisc !== false) {
+          if (ai.wantDisc === undefined) ai.wantDisc = Math.random() < 0.6;
+          if (ai.wantDisc) ai.discGoal = bestD;
+        }
+      }
+    }
+  }
+  if (ai.discGoal && (ai.discGoal.rider || f.disc)) ai.discGoal = null;
+  var goal = o;
+  if (ai.discGoal) goal = ai.discGoal;
+  else if (fleeing) {
+    // run away: pick a point opposite the player, biased along the coast-safe direction
+    var ax = f.x - o.x, ay = f.y - o.y, al = Math.hypot(ax, ay) || 1;
+    goal = ai.fleeGoal && ai.fleeT > 0 ? ai.fleeGoal : { x: f.x + ax / al * 14, y: f.y + ay / al * 14 };
+    ai.fleeT = (ai.fleeT || 0) - dt;
+    if (ai.fleeT <= 0) { ai.fleeGoal = goal; ai.fleeT = 1.0; }
+  }
+  var gdist = Math.hypot(goal.x - f.x, goal.y - f.y);
   // far away: follow a walkable path around pits and obstacles
-  if (dist > 5.5 && f.knockT <= 0) {
+  if (f.disc) { dx = goal.x - f.x; dy = goal.y - f.y; }
+  else if ((gdist > 5.5 || goal !== o) && f.knockT <= 0) {
     ai.pathT = (ai.pathT || 0) - dt;
-    if (ai.pathT <= 0 || !ai.path) { ai.path = findPath(f, o); ai.pathT = 0.5; }
+    if (ai.pathT <= 0 || !ai.path || ai.pathGoal !== goal) { ai.path = findPath(f, goal); ai.pathT = goal === o ? 0.5 : 0.8; ai.pathGoal = goal; }
+    dx = goal.x - f.x; dy = goal.y - f.y;
     if (ai.path && ai.path.length) {
       var wp = ai.path[0];
       for (var wi = 0; wi < ai.path.length; wi++) { if (Math.hypot(ai.path[wi].x - f.x, ai.path[wi].y - f.y) > 1.6) { wp = ai.path[wi]; break; } wp = ai.path[wi]; }
       dx = wp.x - f.x; dy = wp.y - f.y;
     }
   }
-  var toO = Math.atan2(dy, dx);
+  var toO = Math.atan2(o.y - f.y, o.x - f.x);
   ai.thinkT -= dt;
   ai.circleT -= dt; ai.guardT -= dt; ai.retreatT -= dt; ai.coolT -= dt; ai.phaseT += dt;
   if (ai.circleT <= 0) { ai.circleDir *= -1; ai.circleT = rr(1.2, 3); }
@@ -566,7 +1175,23 @@ function aiThink(f, o, dt) {
     var ux = dx / dl, uy = dy / dl;
     var px = -uy * ai.circleDir, py = ux * ai.circleDir;
     var canFight = f.armR;
-    if (ai.retreatT > 0 || !canFight) {
+    if (f.disc) {
+      // riding: steer the disc; swoop at the player, or run if fleeing
+      if (fleeing) { mx = ux; my = uy; }
+      else if (dist > 5) { mx = ux; my = uy; }
+      else { mx = ux * 0.8 + px * 0.6; my = uy * 0.8 + py * 0.6; }
+      // avoid smashing into solids: probe ahead for obstacles
+      var sp0 = Math.hypot(f.vx, f.vy);
+      var hx = sp0 > 1 ? f.vx / sp0 : mx, hy = sp0 > 1 ? f.vy / sp0 : my;
+      for (var pr = 1.5; pr <= 3 + sp0 * 0.35; pr += 1.0) {
+        if (inObs(f.x + hx * pr, f.y + hy * pr, 1.1)) { mx = mx - hx * 1.5 + px * 0.8; my = my - hy * 1.5 + py * 0.8; break; }
+      }
+    } else if (ai.discGoal) {
+      mx = ux; my = uy;
+    } else if (fleeing) {
+      mx = ux; my = uy;
+      if (!f.armR && f.armL && dist < 3.2 && Math.random() < 0.3) { f.bashReq = true; }
+    } else if (ai.retreatT > 0 || !canFight) {
       mx = -ux * 0.9 + px * 0.4; my = -uy * 0.9 + py * 0.4;
       if (!canFight && f.armL && dist < 3.2 && Math.random() < 0.3) { f.bashReq = true; }
     } else if (dist > 4.2) {
@@ -576,7 +1201,7 @@ function aiThink(f, o, dt) {
     } else {
       mx = px * 0.9 + ux * (dist - 3.4) * 0.6; my = py * 0.9 + uy * (dist - 3.4) * 0.6;
     }
-    var sd = safeDir(f, mx, my, dist > 4.2 ? 3.2 : 2.4);
+    var sd = f.disc ? norm2(mx, my) : safeDir(f, mx, my, dist > 4.2 ? 3.2 : 2.4);
     var mm = Math.min(1, Math.hypot(mx, my));
     ai.mvx = sd.x * mm; ai.mvy = sd.y * mm;
 
@@ -610,6 +1235,7 @@ function aiThink(f, o, dt) {
   if (f.bashReq) { doBash(f); f.bashHit = false; f.bashReq = false; }
 }
 
+
 // ---------- fighter integration ----------
 function stepFighter(f, dt) {
   if (!f.alive) return;
@@ -618,20 +1244,43 @@ function stepFighter(f, dt) {
     if (f.fallT > 0.9) { f.alive = false; f.dead = true; }
     return;
   }
+  f.mountCd = Math.max(0, f.mountCd - dt);
+  if (f.dismountReq) { f.dismountReq = false; if (f.disc) dismount(f, false); }
   var mv = f.stunT > 0 ? { x: 0, y: 0, m: 0 } : f.mv;
   var ACC = 26, MAXV = 6.2, FR = 5.0;
-  f.vx += mv.x * ACC * dt; f.vy += mv.y * ACC * dt;
-  var frRate = f.knockT > 0 ? 1.6 : FR * (mv.m > 0 ? 0.45 : 1);
-  var fr = Math.exp(-frRate * dt);
-  f.vx *= fr; f.vy *= fr;
-  var v = Math.hypot(f.vx, f.vy);
-  var vmax = f.bashT > 0 ? MAXV * 1.6 : (f.knockT > 0 ? MAXV * 2.4 : MAXV);
-  if (v > vmax) { f.vx *= vmax / v; f.vy *= vmax / v; v = vmax; }
-  var ox = f.x, oy = f.y;
-  f.x += f.vx * dt; f.y += f.vy * dt;
+  if (f.disc) {
+    // disc: much faster top speed, slower to accelerate, drifts in turns
+    var d = f.disc;
+    var DACC = 15, DMAX = 6.2 * 2.75, DFR = 0.75;
+    d.vx += mv.x * DACC * dt; d.vy += mv.y * DACC * dt;
+    var dfr = Math.exp(-(f.knockT > 0 ? 0.5 : DFR * (mv.m > 0 ? 0.35 : 1)) * dt);
+    d.vx *= dfr; d.vy *= dfr;
+    var dv = Math.hypot(d.vx, d.vy);
+    var dmax = f.bashT > 0 ? DMAX * 1.25 : (f.knockT > 0 ? DMAX * 1.3 : DMAX);
+    if (dv > dmax) { d.vx *= dmax / dv; d.vy *= dmax / dv; dv = dmax; }
+    d.x += d.vx * dt; d.y += d.vy * dt;
+    collideDisc(d);
+    f.x = d.x; f.y = d.y; f.vx = d.vx; f.vy = d.vy;
+    var v = dv;
+  } else {
+    var surf = inSurf(f.x, f.y);
+    if (surf) { ACC *= 0.5; MAXV *= 0.5; }
+    f.vx += mv.x * ACC * dt; f.vy += mv.y * ACC * dt;
+    var frRate = f.knockT > 0 ? 1.6 : FR * (mv.m > 0 ? 0.45 : 1);
+    if (surf) frRate += 1.5;
+    var fr = Math.exp(-frRate * dt);
+    f.vx *= fr; f.vy *= fr;
+    var v = Math.hypot(f.vx, f.vy);
+    var vmax = f.bashT > 0 ? MAXV * 1.6 : (f.knockT > 0 ? MAXV * 2.4 : MAXV);
+    if (v > vmax) { f.vx *= vmax / v; f.vy *= vmax / v; v = vmax; }
+    var ox = f.x, oy = f.y;
+    f.x += f.vx * dt; f.y += f.vy * dt;
 
-  collideObstacles(f);
-  keepAISafe(f, ox, oy);
+    collideObstacles(f);
+    keepAISafe(f, ox, oy);
+    // step onto a disc
+    if (f.mountCd <= 0 && !f.falling) { var nd = discUnder(f); if (nd) mountDisc(f, nd); }
+  }
 
   if (v > 0.6 && f.stunT <= 0) f.face = lerpAng(f.face, Math.atan2(f.vy, f.vx), 1 - Math.exp(-9 * dt));
   else if (f.isAI) {
@@ -662,28 +1311,34 @@ function stepFighter(f, dt) {
   f.stunT = Math.max(0, f.stunT - dt);
   f.flash = Math.max(0, f.flash - dt);
 
-  // hazards: fall if body center goes into a pit or past the edge
-  if (edgeDist(f.x, f.y) < -0.2) startFall(f, 'edge');
-  else if (inPit(f.x, f.y, -0.15)) startFall(f, 'pit');
+  // hazards: deep water, lava, pits (riders float over them on the disc)
+  checkHazards(f);
 }
 
+// AI may wade into the surf but not into deep water
+function aiSafeSpot(x, y) { return coastSD(x, y) > -SURF * 0.6 && !inPit(x, y, 0.1) && !inLava(x, y, 0.1) && !inObs(x, y, 0.1); }
 // AI won't walk into a pit or off the edge on its own; knockback (knockT) can still send it in
 function keepAISafe(f, ox, oy) {
-  if (!f.isAI || f.knockT > 0 || f.falling) return;
-  if (walkable(ox, oy, 0.1) && !walkable(f.x, f.y, 0.1)) {
+  if (!f.isAI || f.knockT > 0 || f.falling || f.disc) return;
+  if (aiSafeSpot(ox, oy) && !aiSafeSpot(f.x, f.y)) {
     var tx = f.x, ty = f.y;
     f.x = tx; f.y = oy;
-    if (walkable(f.x, f.y, 0.1)) { f.vy *= 0.2; return; }
+    if (aiSafeSpot(f.x, f.y)) { f.vy *= 0.2; return; }
     f.x = ox; f.y = ty;
-    if (walkable(f.x, f.y, 0.1)) { f.vx *= 0.2; return; }
+    if (aiSafeSpot(f.x, f.y)) { f.vx *= 0.2; return; }
     f.x = ox; f.y = oy; f.vx *= 0.2; f.vy *= 0.2;
   }
 }
 
 function collideObstacles(f) {
   var br = 0.85;
-  for (var i = 0; i < map.obs.length; i++) {
-    var o = map.obs[i];
+  var list = [];
+  for (var ix = -1; ix <= 1; ix++) for (var iy = -1; iy <= 1; iy++) {
+    var l = obsHash[hkey(Math.floor(f.x / HG) + ix, Math.floor(f.y / HG) + iy)] || EMPTY;
+    for (var q = 0; q < l.length; q++) if (list.indexOf(l[q]) < 0) list.push(l[q]);
+  }
+  for (var i = 0; i < list.length; i++) {
+    var o = list[i];
     if (o.kind === 'wall') {
       var dx = f.x - o.x, dy = f.y - o.y;
       var ca = Math.cos(o.a), sa = Math.sin(o.a);
@@ -720,6 +1375,7 @@ function endRound(winner, text) {
 
 function update(dt) {
   simTime += dt;
+  pollGamepad();
   if (round.over) {
     round.t += dt;
     // let falls finish animating
@@ -728,6 +1384,7 @@ function update(dt) {
     if (round.t > 3.2) nextRound();
   } else {
     playerCommands();
+    if (pendingBash > 0) { pendingBash -= dt; if (pendingBash <= 0) { pendingBash = 0; P.bashReq = true; } }
     aiThink(A, P, dt);
     stepFighter(P, dt);
     stepFighter(A, dt);
@@ -736,6 +1393,9 @@ function update(dt) {
     if (!A.shieldMode) hitTarget(A, P);
     bashTarget(P, A);
     bashTarget(A, P);
+    stepDiscs(dt);
+    if (!P.alive && P.disc) { P.disc.rider = null; P.disc = null; }
+    if (!A.alive && A.disc) { A.disc.rider = null; A.disc = null; }
 
     // body separation
     if (!P.falling && !A.falling && P.alive && A.alive) {
@@ -748,7 +1408,7 @@ function update(dt) {
 
     var pDead = !P.alive || P.falling, aDead = !A.alive || A.falling;
     if (pDead || aDead) {
-      var why = function (f) { return f.falling ? (f.fallWhy === 'pit' ? ' (pit)' : ' (fell off)') : ''; };
+      var why = function (f) { if (!f.falling) return ''; return f.fallWhy === 'pit' ? ' (pit)' : f.fallWhy === 'lava' ? ' (lava)' : f.fallWhy === 'water' ? ' (drowned)' : ' (fell off)'; };
       if (pDead && aDead) endRound(null, 'DRAW');
       else if (aDead) endRound('p', 'YOU WIN' + why(A));
       else endRound('a', 'YOU LOSE' + why(P));
@@ -766,8 +1426,10 @@ function update(dt) {
     s.life -= dt;
     if (s.life <= 0) splashes.splice(j, 1);
   }
+  for (var ri = rings.length - 1; ri >= 0; ri--) { rings[ri].t += dt; if (rings[ri].t > 1.2) rings.splice(ri, 1); }
   updateCam(dt);
 }
+
 
 // ---------- drawing ----------
 function circle(x, y, r, fill, stroke, lw) {
@@ -838,6 +1500,7 @@ function drawFighter(f) {
   if (f.falling) {
     var k = clamp(1 - f.fallT / 0.9, 0, 1);
     ctx.globalAlpha = k;
+    if (f.fallWhy === 'lava') ctx.globalAlpha = k * 0.9;
     ctx.translate(f.x, f.y); ctx.scale(Math.max(0.05, k), Math.max(0.05, k)); ctx.translate(-f.x, -f.y);
   }
   if (f.armL) drawShield(f);
@@ -847,6 +1510,12 @@ function drawFighter(f) {
   }
   drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head });
   if (f.armR) drawAxe(f);
+  if (f.falling && f.fallWhy === 'lava') { ctx.globalAlpha = 0.55 * k; circle(f.x, f.y, 1.6, '#ff6a1a'); }
+  else if (f.falling && f.fallWhy === 'water') { ctx.globalAlpha = 0.35 * k; circle(f.x, f.y, 1.5, '#7fb8d0'); }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+function drawFighterUnused(f) {
   ctx.restore();
   ctx.globalAlpha = 1;
 }
@@ -869,47 +1538,47 @@ function polyPath(pts) {
   ctx.closePath();
 }
 
+
+function drawDisc(d) {
+  var z = cam.zoom;
+  var pulse = 0.75 + 0.25 * Math.sin(simTime * 4 + d.x);
+  ctx.save();
+  ctx.translate(d.x, d.y);
+  circle(0, 0, d.r * 1.25, 'rgba(90,220,255,' + (0.10 * pulse) + ')');
+  circle(0, 0, d.r, 'rgba(40,70,90,0.55)', 'rgba(120,235,255,' + pulse + ')', 2.5 / z * 1.2);
+  circle(0, 0, d.r * 0.62, null, 'rgba(170,245,255,' + (0.8 * pulse) + ')', 2 / z);
+  circle(0, 0, d.r * 0.18, 'rgba(200,250,255,0.9)');
+  ctx.restore();
+}
+
 function drawWorld() {
   var z = cam.zoom;
   ctx.save();
   ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-cam.x, -cam.y);
-  // island rim
-  ctx.beginPath(); ctx.ellipse(0, 0, map.rx + 0.25, map.ry + 0.25, 0, 0, Math.PI * 2); ctx.fillStyle = '#8a7a52'; ctx.fill();
-  ctx.beginPath(); ctx.ellipse(0, 0, map.rx, map.ry, 0, 0, Math.PI * 2); ctx.fillStyle = '#6f7444'; ctx.fill();
-  ctx.save(); ctx.clip();
-  ctx.strokeStyle = 'rgba(30,40,20,0.13)'; ctx.lineWidth = 1 / z;
-  var g = 1.5;
-  ctx.beginPath();
-  for (var ix = -map.rx; ix < map.rx; ix += g) { ctx.moveTo(ix, -map.ry); ctx.lineTo(ix, map.ry); }
-  for (var iy = -map.ry; iy < map.ry; iy += g) { ctx.moveTo(-map.rx, iy); ctx.lineTo(map.rx, iy); }
-  ctx.stroke();
-  // pits
+  // cached static terrain (island, surf, regions, pits, lava, obstacles)
+  var T = map.terr;
+  if (T) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(T.c, T.x0, T.y0, T.c.width / T.ppu, T.c.height / T.ppu);
+  }
+  // lava glow pulse
   for (var i = 0; i < map.pits.length; i++) {
     var p = map.pits[i];
-    polyPath(p.pts); ctx.fillStyle = '#8a7a52'; ctx.fill();
-    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(0.9, 0.9); ctx.translate(-p.x, -p.y);
-    polyPath(p.pts); ctx.fillStyle = '#0a141a'; ctx.fill();
-    ctx.restore();
+    if (!p.lava) continue;
+    ctx.globalAlpha = 0.18 + 0.1 * Math.sin(simTime * 3 + i);
+    circle(p.x, p.y, p.r * 1.05, '#ff7a20');
   }
-  ctx.restore();
+  ctx.globalAlpha = 1;
 
-  // obstacles
-  for (var k = 0; k < map.obs.length; k++) {
-    var o = map.obs[k];
-    if (o.kind === 'wall') {
-      ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(o.a);
-      ctx.fillStyle = '#5d564b'; ctx.strokeStyle = '#2a2620'; ctx.lineWidth = 2 / z;
-      ctx.fillRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2); ctx.strokeRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2);
-      ctx.restore();
-    } else if (o.kind === 'pillar') {
-      circle(o.x + 0.15, o.y + 0.2, o.r, 'rgba(0,0,0,0.25)');
-      circle(o.x, o.y, o.r, '#8c8478', '#3a342c', 2 / z);
-      circle(o.x, o.y, o.r * 0.6, null, '#6e675c', 2 / z);
-    } else {
-      circle(o.x + 0.15, o.y + 0.2, o.r, 'rgba(0,0,0,0.22)');
-      circle(o.x, o.y, o.r, '#6b655c', '#34302a', 2 / z);
-    }
+  for (var di = 0; di < map.discs.length; di++) drawDisc(map.discs[di]);
+
+  for (var rr0 = 0; rr0 < rings.length; rr0++) {
+    var rg = rings[rr0];
+    ctx.globalAlpha = clamp(1 - rg.t / 1.2, 0, 1) * 0.8;
+    circle(rg.x, rg.y, 0.6 + rg.t * 3.2, null, '#bfe6f5', 2.5 / z);
+    circle(rg.x, rg.y, 0.3 + rg.t * 1.8, null, '#bfe6f5', 1.5 / z);
   }
+  ctx.globalAlpha = 1;
 
   for (var s = 0; s < splashes.length; s++) {
     var sp = splashes[s];
@@ -934,8 +1603,8 @@ function drawWorld() {
 
 function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  // water / void
-  ctx.fillStyle = '#16303c'; ctx.fillRect(0, 0, W, H);
+  // deep water
+  ctx.fillStyle = '#123040'; ctx.fillRect(0, 0, W, H);
   ctx.strokeStyle = 'rgba(120,160,170,0.10)'; ctx.lineWidth = 1;
   var g = S0 * 1.5;
   var offx = ((-cam.x * cam.zoom + W / 2) % g + g) % g, offy = ((-cam.y * cam.zoom + H / 2) % g + g) % g;
@@ -945,9 +1614,60 @@ function draw() {
   ctx.stroke();
 
   drawWorld();
+  drawArrow();
+  drawRadar();
   drawControls();
   drawHud();
   if (round.over) drawRoundOver();
+}
+
+function drawArrow() {
+  if (!A.alive && !A.falling) return;
+  var s = w2s(A.x, A.y);
+  var m = 26;
+  var off = s.x < m || s.x > W - m || s.y < m || s.y > H - m;
+  if (!off) return;
+  var cx = W / 2, cy = H / 2;
+  var dx = s.x - cx, dy = s.y - cy;
+  var k = Math.min((W / 2 - m - 10) / Math.max(Math.abs(dx), 0.001), (H / 2 - m - 10) / Math.max(Math.abs(dy), 0.001));
+  var ax = cx + dx * k, ay = cy + dy * k;
+  // keep clear of top buttons
+  var ang = Math.atan2(dy, dx);
+  ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang);
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = '#8fa3b8'; ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -11); ctx.lineTo(-5, 0); ctx.lineTo(-10, 11); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore(); ctx.globalAlpha = 1;
+}
+
+var radarRect = { x: 0, y: 0, w: 0, h: 0 };
+function drawRadar() {
+  var R = map.radar; if (!R) return;
+  var land = W > H;
+  var rw = land ? Math.min(150, H * 0.36) : Math.min(124, W * 0.3);
+  var iw = R.c.width / R.ppu, ih = R.c.height / R.ppu;
+  var sc = rw / Math.max(iw, ih);
+  var dw = iw * sc, dh = ih * sc;
+  var x = land ? W / 2 - dw / 2 : 8, y = land ? 8 : 104; // portrait: left under HUD; landscape: top center, clear of HUD, buttons and sticks
+  radarRect = { x: x, y: y, w: dw, h: dh };
+  ctx.save();
+  ctx.globalAlpha = 0.82;
+  ctx.fillStyle = '#0a1a24'; ctx.fillRect(x - 3, y - 3, dw + 6, dh + 6);
+  ctx.drawImage(R.c, x, y, dw, dh);
+  ctx.strokeStyle = '#8a7455'; ctx.lineWidth = 2; ctx.strokeRect(x - 3, y - 3, dw + 6, dh + 6);
+  ctx.globalAlpha = 1;
+  function dot(f, col) {
+    if (!f.alive && !f.falling) return;
+    var px = x + (f.x - R.x0) * sc, py = y + (f.y - R.y0) * sc;
+    circle(px, py, 3.2, col, '#000', 1);
+  }
+  dot(A, '#8fa3b8');
+  dot(P, '#f0d890');
+  // camera view rectangle
+  var tl = s2w(0, 0), br = s2w(W, H);
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1;
+  ctx.strokeRect(x + (tl.x - R.x0) * sc, y + (tl.y - R.y0) * sc, (br.x - tl.x) * sc, (br.y - tl.y) * sc);
+  ctx.restore();
 }
 
 function drawStick(home, st, label) {
@@ -965,8 +1685,15 @@ function drawStick(home, st, label) {
 
 function drawControls() {
   var shieldMode = P.shieldMode;
+  if (gp.connected) {
+    ctx.save(); ctx.globalAlpha = 0.7;
+    ctx.fillStyle = '#e8dcc0'; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText('🎮 connected', W - 10, H - 6);
+    ctx.restore();
+    return;
+  }
   if (useTouch || sticks.L !== null || sticks.R !== null) {
-    drawStick(leftHome, sticks.L, 'MOVE');
+    drawStick(leftHome, sticks.L, P.disc ? 'STEER' : 'MOVE');
     drawStick(rightHome, sticks.R, shieldMode ? 'SHIELD' : 'AXE');
   }
   var b = shieldBtn;
@@ -975,6 +1702,12 @@ function drawControls() {
   ctx.fillStyle = shieldMode ? '#1d1712' : '#e8dcc0';
   ctx.font = 'bold ' + Math.round(b.r * 0.36) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('SHIELD', b.x, b.y);
+  var db = discBtn, on = !!P.disc;
+  ctx.globalAlpha = on ? 0.95 : 0.35;
+  circle(db.x, db.y, db.r, on ? '#2a7f9a' : 'rgba(40,32,24,0.6)', on ? '#bff4ff' : '#d8ccb0', 2);
+  ctx.fillStyle = '#e8f8ff';
+  ctx.font = 'bold ' + Math.round(db.r * 0.42) + 'px sans-serif';
+  ctx.fillText('DISC', db.x, db.y);
   ctx.textBaseline = 'alphabetic';
   ctx.globalAlpha = 1;
 }
@@ -997,23 +1730,24 @@ function drawHud() {
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif';
   ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI', x, y + 44);
   ctx.font = '11px sans-serif';
+  var yy = y + 60;
   var lp = lostList(P), la = lostList(A);
-  if (lp) ctx.fillText('You lost: ' + lp, x, y + 60);
-  if (la) ctx.fillText('AI lost: ' + la, x, y + (lp ? 74 : 60));
+  if (lp) { ctx.fillText('You lost: ' + lp, x, yy); yy += 14; }
+  if (la) { ctx.fillText('AI lost: ' + la, x, yy); yy += 14; }
+  if (P.disc) { ctx.fillStyle = '#9fe8ff'; ctx.fillText('On disc: DISC button or double-tap SHIELD to hop off', x, yy); }
   // seed small bottom-left
   ctx.globalAlpha = 0.6;
   ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
-  ctx.fillText('seed ' + map.seed, 8, H - 6);
+  ctx.textAlign = 'center'; ctx.fillText('seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
   ctx.globalAlpha = 1;
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
     ctx.textAlign = 'center';
-    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash', W / 2, H - 8);
+    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash · E / Space = hop off disc', W / 2, H - 8);
     ctx.textAlign = 'left';
     ctx.globalAlpha = 1;
   }
 }
-
 function drawRoundOver() {
   ctx.fillStyle = 'rgba(0,0,0,' + (0.45 * clamp(round.t / 0.5, 0, 1)) + ')';
   ctx.fillRect(0, 0, W, H);
@@ -1028,6 +1762,7 @@ function drawRoundOver() {
   ctx.globalAlpha = 1;
   ctx.textAlign = 'left';
 }
+
 
 // ---------- loop ----------
 var last = performance.now();
@@ -1045,14 +1780,18 @@ requestAnimationFrame(frame);
 // debug hook for testing
 window.__bile = {
   state: function () {
-    return { P: P, A: A, cam: cam, map: map, score: score, round: round, stats: stats, W: W, H: H, S0: S0, shieldBtn: shieldBtn, simTime: simTime };
+    return { P: P, A: A, cam: cam, map: map, score: score, round: round, stats: stats, W: W, H: H, S0: S0, shieldBtn: shieldBtn, discBtn: discBtn, simTime: simTime, radarRect: radarRect };
   },
   newMap: function (s) { startRound(s === undefined ? randomSeed() : s); },
   screenOf: function (x, y) { return w2s(x, y); },
   walkable: walkable,
   pathExists: pathExists,
+  coastSD: coastSD,
+  regionAt: function (x, y) { return RT_NAME[regionAt(x, y)]; },
   fall: function (who, why) { startFall(who === 'A' ? A : P, why || 'pit'); },
-  place: function (who, x, y) { var f = who === 'A' ? A : P; f.x = x; f.y = y; f.vx = 0; f.vy = 0; }
+  place: function (who, x, y) { var f = who === 'A' ? A : P; if (f.disc) { f.disc.rider = null; f.disc = null; } f.x = x; f.y = y; f.vx = 0; f.vy = 0; f.mountCd = 0; },
+  dismount: function (who) { requestDismount(who === 'A' ? A : P); },
+  step: function (dt) { update(dt); }
 };
 })();
 </script>
