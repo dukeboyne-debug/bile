@@ -4,16 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile — mock-up</title>
+<title>Bile v2</title>
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
-  #reset { position:fixed; top:calc(8px + env(safe-area-inset-top, 0px)); right:10px; z-index:5; font:bold 14px sans-serif; padding:8px 14px; background:#3a2e24; color:#e8dcc0; border:2px solid #8a7455; border-radius:6px; touch-action:none; }
+  .btn { position:fixed; top:calc(8px + env(safe-area-inset-top, 0px)); z-index:5; font:bold 14px sans-serif; padding:8px 12px; background:#3a2e24; color:#e8dcc0; border:2px solid #8a7455; border-radius:6px; touch-action:none; }
+  #reset { right:10px; }
+  #newmap { right:96px; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<button id="reset">RESET</button>
+<button class="btn" id="newmap">NEW MAP</button>
+<button class="btn" id="reset">RESET</button>
 <script>
 (function () {
 'use strict';
@@ -30,17 +33,14 @@ function resize() {
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', function(){ setTimeout(resize, 100); });
 
-// ---------- world ----------
-var S = 1; // world scale (px per unit), unit ~ body radius
-var isl = { x: 0, y: 0, rx: 1, ry: 1 };
+// ---------- screen layout (world units: 1 = body radius) ----------
+var S0 = 20; // default zoom: px per world unit
 var shieldBtn = { x: 0, y: 0, r: 30 };
 var leftHome = { x: 0, y: 0 }, rightHome = { x: 0, y: 0 };
+var stickR = 50;
 function layout() {
   var m = Math.min(W, H);
-  S = Math.max(16, m / 17);
-  isl.x = W / 2; isl.y = H / 2;
-  if (W >= H) { isl.rx = Math.min(W * 0.40, H * 0.62); isl.ry = H * 0.40; }
-  else { isl.rx = W * 0.44; isl.ry = Math.min(H * 0.36, W * 0.62); }
+  S0 = Math.max(16, m / 17);
   var br = Math.max(26, m * 0.065);
   shieldBtn.r = br;
   shieldBtn.x = W - br * 1.4; shieldBtn.y = H - br * 5.2;
@@ -48,41 +48,235 @@ function layout() {
   rightHome.x = W - br * 2.4; rightHome.y = H - br * 2.4;
   stickR = br * 1.6;
 }
-var stickR = 50;
 
 function wrap(a) { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; }
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 function lerpAng(a, b, t) { return a + wrap(b - a) * t; }
 
-// ---------- entities ----------
-var P, D, parts = [], splashes = [], trail = [];
-function resetAll() {
-  P = {
-    x: isl.x - isl.rx * 0.45, y: isl.y, vx: 0, vy: 0, face: 0,
-    axeA: 0.9, axeW: 0, axeT: 0.9, shA: -0.9, shW: 0, shT: -0.9,
-    bashT: 0, bashCd: 0, hitCd: 0, prevHead: null
-  };
-  D = {
-    x: isl.x + isl.rx * 0.35, y: isl.y, face: Math.PI,
-    wob: 0, wobV: 0, ox: 0, oy: 0, ovx: 0, ovy: 0, flash: 0,
-    head: true, armL: true, armR: true, hits: 0
-  };
-  parts = []; splashes = []; trail = [];
+// ---------- seeded rng ----------
+var seed = 0, rngState = 1;
+function seedRng(s) { rngState = s >>> 0 || 1; }
+function rnd() { // mulberry32
+  rngState = (rngState + 0x6D2B79F5) >>> 0;
+  var t = rngState;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+function rr(a, b) { return a + (b - a) * rnd(); }
+
+// ---------- map ----------
+// arena ~ 2x screen width and 2x screen height at default zoom
+var map = { rx: 10, ry: 10, pits: [], obs: [], spawns: [], seed: 0 };
+
+function pitPoly(cx, cy, rad, elong, rot) {
+  var n = 9 + Math.floor(rnd() * 5), pts = [], ph = rnd() * 6, ph2 = rnd() * 6;
+  for (var i = 0; i < n; i++) {
+    var a = i / n * Math.PI * 2;
+    var k = 1 + 0.22 * Math.sin(a * 2 + ph) + 0.14 * Math.sin(a * 3 + ph2) + rr(-0.06, 0.06);
+    var lx = Math.cos(a) * rad * k * elong, ly = Math.sin(a) * rad * k / Math.sqrt(elong);
+    pts.push({ x: cx + lx * Math.cos(rot) - ly * Math.sin(rot), y: cy + lx * Math.sin(rot) + ly * Math.cos(rot) });
+  }
+  return { x: cx, y: cy, r: rad * elong * 1.3, pts: pts };
+}
+function inPoly(px, py, pts) {
+  var inside = false;
+  for (var i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    var xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+    if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function distToSeg(px, py, ax, ay, bx, by) {
+  var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  var t = l2 > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+function inPit(px, py, margin) {
+  for (var i = 0; i < map.pits.length; i++) {
+    var p = map.pits[i];
+    if (Math.hypot(px - p.x, py - p.y) > p.r + margin + 0.5) continue;
+    if (inPoly(px, py, p.pts)) return true;
+    if (margin > 0) for (var k = 0; k < p.pts.length; k++) {
+      var a = p.pts[k], b = p.pts[(k + 1) % p.pts.length];
+      if (distToSeg(px, py, a.x, a.y, b.x, b.y) < margin) return true;
+    }
+  }
+  return false;
+}
+function inObs(px, py, margin) {
+  for (var i = 0; i < map.obs.length; i++) {
+    var o = map.obs[i];
+    if (o.kind === 'wall') {
+      var dx = px - o.x, dy = py - o.y;
+      var lx = dx * Math.cos(o.a) + dy * Math.sin(o.a), ly = -dx * Math.sin(o.a) + dy * Math.cos(o.a);
+      var qx = Math.max(Math.abs(lx) - o.hw, 0), qy = Math.max(Math.abs(ly) - o.hh, 0);
+      if (Math.hypot(qx, qy) < margin) return true;
+    } else if (Math.hypot(px - o.x, py - o.y) < o.r + margin) return true;
+  }
+  return false;
+}
+function edgeDist(px, py) { // approx distance to island edge (positive inside)
+  var e = Math.hypot(px / map.rx, py / map.ry);
+  return (1 - e) * Math.min(map.rx, map.ry);
+}
+function walkable(px, py, margin) {
+  return edgeDist(px, py) > margin + 0.6 && !inPit(px, py, margin) && !inObs(px, py, margin);
+}
+function obsRadius(o) { return o.kind === 'wall' ? Math.hypot(o.hw, o.hh) : o.r; }
+
+// BFS over a walkable grid; returns list of waypoints from a to b, or null
+function findPath(a, b) {
+  var cell = 0.9, m = 0.95;
+  var nx = Math.ceil(map.rx * 2 / cell) + 1, ny = Math.ceil(map.ry * 2 / cell) + 1;
+  var x0 = -map.rx - cell / 2, y0 = -map.ry - cell / 2;
+  function idx(ix, iy) { return iy * nx + ix; }
+  function cx(ix) { return x0 + ix * cell; }
+  function cy(iy) { return y0 + iy * cell; }
+  var prev = new Int32Array(nx * ny).fill(-1), q = [];
+  var sx = clamp(Math.round((a.x - x0) / cell), 0, nx - 1), sy = clamp(Math.round((a.y - y0) / cell), 0, ny - 1);
+  var start = idx(sx, sy);
+  prev[start] = start; q.push(start);
+  var head = 0, goal = -1;
+  while (head < q.length) {
+    var c = q[head++], ix = c % nx, iy = (c - ix) / nx;
+    if (Math.hypot(cx(ix) - b.x, cy(iy) - b.y) < cell * 1.2) { goal = c; break; }
+    for (var d = 0; d < 8; d++) {
+      var ddx = [1, -1, 0, 0, 1, 1, -1, -1][d], ddy = [0, 0, 1, -1, 1, -1, 1, -1][d];
+      var jx = ix + ddx, jy = iy + ddy;
+      if (jx < 0 || jy < 0 || jx >= nx || jy >= ny || prev[idx(jx, jy)] >= 0) continue;
+      if (!walkable(cx(jx), cy(jy), m)) continue;
+      if (ddx && ddy && (!walkable(cx(ix + ddx), cy(iy), m) || !walkable(cx(ix), cy(iy + ddy), m))) continue;
+      prev[idx(jx, jy)] = c; q.push(idx(jx, jy));
+    }
+  }
+  if (goal < 0) return null;
+  var path = [], cur = goal;
+  while (cur !== start) { var i2 = cur % nx; path.push({ x: cx(i2), y: cy((cur - i2) / nx) }); cur = prev[cur]; }
+  path.reverse();
+  path.push({ x: b.x, y: b.y });
+  return path;
+}
+function pathExists(a, b) { return !!findPath(a, b) || Math.hypot(a.x - b.x, a.y - b.y) < 1; }
+function pathExistsOld(a, b) {
+  var cell = 0.9, m = 0.95;
+  var nx = Math.ceil(map.rx * 2 / cell) + 1, ny = Math.ceil(map.ry * 2 / cell) + 1;
+  var x0 = -map.rx - cell / 2, y0 = -map.ry - cell / 2;
+  function idx(ix, iy) { return iy * nx + ix; }
+  function cx(ix) { return x0 + ix * cell; }
+  function cy(iy) { return y0 + iy * cell; }
+  var seen = new Uint8Array(nx * ny), q = [];
+  var sx = Math.round((a.x - x0) / cell), sy = Math.round((a.y - y0) / cell);
+  seen[idx(sx, sy)] = 1; q.push([sx, sy]);
+  var head = 0;
+  while (head < q.length) {
+    var c = q[head++], ix = c[0], iy = c[1];
+    if (Math.hypot(cx(ix) - b.x, cy(iy) - b.y) < cell * 1.2) return true;
+    for (var d = 0; d < 4; d++) {
+      var jx = ix + (d === 0 ? 1 : d === 1 ? -1 : 0), jy = iy + (d === 2 ? 1 : d === 3 ? -1 : 0);
+      if (jx < 0 || jy < 0 || jx >= nx || jy >= ny || seen[idx(jx, jy)]) continue;
+      seen[idx(jx, jy)] = 1;
+      if (walkable(cx(jx), cy(jy), m)) q.push([jx, jy]);
+    }
+  }
+  return false;
 }
 
+function genMap(s) {
+  seed = s >>> 0; seedRng(seed);
+  map.seed = seed;
+  map.rx = W / S0; map.ry = H / S0; // full size = 2 screens each way
+  var area = Math.PI * map.rx * map.ry;
+  var horiz = map.rx >= map.ry;
+  var sA = horiz ? { x: -map.rx * 0.72, y: 0 } : { x: 0, y: map.ry * 0.72 };
+  var sB = horiz ? { x: map.rx * 0.72, y: 0 } : { x: 0, y: -map.ry * 0.72 };
+  for (var attempt = 0; attempt < 40; attempt++) {
+    map.pits = []; map.obs = [];
+    var nPits = 3 + Math.floor(rnd() * 4);
+    for (var i = 0; i < nPits; i++) {
+      for (var t = 0; t < 30; t++) {
+        var a = rnd() * Math.PI * 2, e = Math.sqrt(rnd()) * 0.62;
+        var px = Math.cos(a) * map.rx * e, py = Math.sin(a) * map.ry * e;
+        var rad = rr(1.5, 3.2);
+        if (Math.hypot(px - sA.x, py - sA.y) < rad * 1.6 + 4 || Math.hypot(px - sB.x, py - sB.y) < rad * 1.6 + 4) continue;
+        var ok = true;
+        for (var j = 0; j < map.pits.length; j++) if (Math.hypot(px - map.pits[j].x, py - map.pits[j].y) < rad + map.pits[j].r + 2.5) ok = false;
+        if (!ok) continue;
+        map.pits.push(pitPoly(px, py, rad, rr(1, 1.7), rnd() * Math.PI));
+        break;
+      }
+    }
+    var nObs = Math.round(clamp(area / 150, 5, 14)) + Math.floor(rnd() * 3);
+    for (var k = 0; k < nObs; k++) {
+      for (var t2 = 0; t2 < 30; t2++) {
+        var a2 = rnd() * Math.PI * 2, e2 = Math.sqrt(rnd()) * 0.8;
+        var ox = Math.cos(a2) * map.rx * e2, oy = Math.sin(a2) * map.ry * e2;
+        var o;
+        var kind = rnd();
+        if (kind < 0.45) o = { kind: 'rock', x: ox, y: oy, r: rr(0.9, 2.1) };
+        else if (kind < 0.7) o = { kind: 'pillar', x: ox, y: oy, r: rr(0.7, 1.0) };
+        else o = { kind: 'wall', x: ox, y: oy, hw: rr(1.8, 4.2), hh: rr(0.35, 0.55), a: rnd() * Math.PI };
+        var R0 = obsRadius(o);
+        if (edgeDist(ox, oy) < R0 + 1.5) continue;
+        if (Math.hypot(ox - sA.x, oy - sA.y) < R0 + 3.5 || Math.hypot(ox - sB.x, oy - sB.y) < R0 + 3.5) continue;
+        if (inPit(ox, oy, R0 + 1.2)) continue;
+        var ok2 = true;
+        for (var q = 0; q < map.obs.length; q++) if (Math.hypot(ox - map.obs[q].x, oy - map.obs[q].y) < R0 + obsRadius(map.obs[q]) + 2.2) ok2 = false;
+        if (!ok2) continue;
+        map.obs.push(o);
+        break;
+      }
+    }
+    if (walkable(sA.x, sA.y, 1.6) && walkable(sB.x, sB.y, 1.6) && pathExists(sA, sB)) break;
+  }
+  map.spawns = [sA, sB];
+}
+
+// ---------- fighters ----------
+var P, A, parts = [], splashes = [];
+var score = { p: 0, a: 0 };
+var round = { over: false, text: '', t: 0, winner: null };
+var simTime = 0;
+
+function makeFighter(sp, face, isAI) {
+  var toC = Math.atan2(-sp.y, -sp.x);
+  return {
+    x: sp.x, y: sp.y, vx: 0, vy: 0, face: face,
+    axeA: face + 0.9, axeW: 0, axeT: face + 0.9, shA: face - 0.9, shW: 0, shT: face - 0.9,
+    bashT: 0, bashCd: 0, hitCd: 0, prevHead: null, axeSpeed: 0,
+    head: true, armL: true, armR: true, torso: 0, hits: 0, flash: 0,
+    alive: true, falling: false, fallT: 0, fallWhy: '', knockT: 0, stunT: 0,
+    shieldMode: false, bashReq: false, mv: { x: 0, y: 0, m: 0 }, trail: [], isAI: isAI,
+    ai: isAI ? { thinkT: 0, mvx: 0, mvy: 0, circleDir: rnd() < 0.5 ? 1 : -1, circleT: rr(1, 2.5), phase: 'idle', phaseT: 0, side: 1, guardT: 0, retreatT: 0, coolT: rr(0.3, 0.8), seenSwing: 0, stuckT: 0, lastX: sp.x, lastY: sp.y, avoidSide: 1 } : null
+  };
+}
+
+function startRound(newSeed) {
+  genMap(newSeed);
+  var s0 = map.spawns[0], s1 = map.spawns[1];
+  var f0 = Math.atan2(s1.y - s0.y, s1.x - s0.x);
+  P = makeFighter(s0, f0, false);
+  A = makeFighter(s1, f0 + Math.PI, true);
+  parts = []; splashes = [];
+  round = { over: false, text: '', t: 0, winner: null };
+  simTime = 0;
+  cam.x = (P.x + A.x) / 2; cam.y = (P.y + A.y) / 2; cam.zoom = targetZoom();
+}
+function randomSeed() { return (Math.random() * 1e9) >>> 0; }
+
 // ---------- input ----------
-var sticks = { L: null, R: null }; // {id, ox, oy, x, y}
-var shieldPtrs = {}; // pointerId -> down time
+var sticks = { L: null, R: null };
+var shieldPtrs = {};
 var shieldHeld = false, shieldDownAt = 0;
 var keys = {}, mouse = { x: 0, y: 0, has: false }, rmb = false;
 var useTouch = false;
 
 function inShieldBtn(x, y) { var dx = x - shieldBtn.x, dy = y - shieldBtn.y; return dx * dx + dy * dy < (shieldBtn.r * 1.35) * (shieldBtn.r * 1.35); }
-function onResetBtn(e) { var r = document.getElementById('reset').getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; }
 
 cv.addEventListener('pointerdown', function (e) {
   e.preventDefault();
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+  if (round.over && round.t > 0.6) { nextRound(); return; }
   if (e.pointerType === 'touch') useTouch = true;
   if (e.pointerType === 'mouse') {
     mouse.x = e.clientX; mouse.y = e.clientY; mouse.has = true;
@@ -108,7 +302,7 @@ function releaseShield(id) {
   delete shieldPtrs[id];
   if (Object.keys(shieldPtrs).length === 0 && shieldHeld) {
     shieldHeld = false;
-    if (performance.now() - shieldDownAt < 200) doBash();
+    if (performance.now() - shieldDownAt < 200) P.bashReq = true;
   }
   return true;
 }
@@ -125,9 +319,15 @@ window.addEventListener('keydown', function (e) { keys[e.key.toLowerCase()] = tr
 window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
 window.addEventListener('blur', function () { keys = {}; sticks.L = sticks.R = null; shieldPtrs = {}; shieldHeld = false; rmb = false; });
 
-var resetBtn = document.getElementById('reset');
-resetBtn.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); resetAll(); });
-resetBtn.addEventListener('click', function (e) { e.preventDefault(); });
+function bindBtn(id, fn) {
+  var b = document.getElementById(id);
+  b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
+  b.addEventListener('click', function (e) { e.preventDefault(); });
+}
+bindBtn('reset', function () { score.p = 0; score.a = 0; startRound(randomSeed()); });
+bindBtn('newmap', function () { startRound(randomSeed()); });
+
+function nextRound() { startRound(randomSeed()); }
 
 function stickVec(st) {
   if (!st) return { x: 0, y: 0, m: 0 };
@@ -137,18 +337,35 @@ function stickVec(st) {
   return { x: dx / d * m, y: dy / d * m, m: m };
 }
 
-function doBash() {
-  if (P.bashCd > 0) return;
-  P.bashT = 0.22; P.bashCd = 0.5;
-  var sp = 7 * S;
-  P.vx += Math.cos(P.face) * sp; P.vy += Math.sin(P.face) * sp;
+function doBash(f) {
+  if (f.bashCd > 0 || !f.armL || f.falling || !f.alive) return;
+  f.bashT = 0.22; f.bashCd = 0.5;
+  f.vx += Math.cos(f.face) * 7; f.vy += Math.sin(f.face) * 7;
 }
 
+// ---------- camera ----------
+var cam = { x: 0, y: 0, zoom: 20 };
+function targetZoom() {
+  var pad = 7;
+  var dx = Math.abs(P.x - A.x) + pad, dy = Math.abs(P.y - A.y) + pad;
+  var z = Math.min(W / dx, H / dy);
+  var zMax = S0 * 1.2;
+  var zMin = Math.min(W / (map.rx * 2 + 5), H / (map.ry * 2 + 5));
+  return clamp(z, Math.min(zMin, zMax), zMax);
+}
+function updateCam(dt) {
+  var tz = targetZoom();
+  var tx = (P.x + A.x) / 2, ty = (P.y + A.y) / 2;
+  cam.zoom += (tz - cam.zoom) * (1 - Math.exp(-3 * dt));
+  cam.x += (tx - cam.x) * (1 - Math.exp(-4 * dt));
+  cam.y += (ty - cam.y) * (1 - Math.exp(-4 * dt));
+}
+function w2s(x, y) { return { x: (x - cam.x) * cam.zoom + W / 2, y: (y - cam.y) * cam.zoom + H / 2 }; }
+function s2w(x, y) { return { x: (x - W / 2) / cam.zoom + cam.x, y: (y - H / 2) / cam.zoom + cam.y }; }
+
 // ---------- physics ----------
-var R = function () { return S; }; // body radius
-var ARM = 1.55; // arm reach in body radii
-var MAXW = 16; // rad/s
-var axeSpeed = 0, swingPower = 0;
+var ARM = 1.55;
+var MAXW = 16;
 
 function springArm(cur, w, target, dt) {
   var k = 260, c = 22;
@@ -159,170 +376,389 @@ function springArm(cur, w, target, dt) {
   return [cur, w];
 }
 
-function dummyParts() {
-  // returns world positions of dummy parts, including wobble
-  var f = D.face + D.wob, cx = D.x + D.ox, cy = D.y + D.oy;
-  var fx = Math.cos(f), fy = Math.sin(f), rx = -fy, ry = fx; // right side
-  var r = S;
+function bodyParts(f) {
+  var fx = Math.cos(f.face), fy = Math.sin(f.face), rx = -fy, ry = fx;
   return {
-    cx: cx, cy: cy, f: f,
-    torso: { x: cx, y: cy, r: r * 0.95 },
-    head: { x: cx + fx * r * 0.35, y: cy + fy * r * 0.35, r: r * 0.55 },
-    armR: { x: cx + fx * r * 0.55 + rx * r * 1.05, y: cy + fy * r * 0.55 + ry * r * 1.05, r: r * 0.42 },
-    armL: { x: cx + fx * r * 0.55 - rx * r * 1.05, y: cy + fy * r * 0.55 - ry * r * 1.05, r: r * 0.42 }
+    torso: { x: f.x, y: f.y, r: 0.95 },
+    head: { x: f.x + fx * 0.35, y: f.y + fy * 0.35, r: 0.55 },
+    armR: { x: f.x + fx * 0.55 + rx * 1.05, y: f.y + fy * 0.55 + ry * 1.05, r: 0.42 },
+    armL: { x: f.x + fx * 0.55 - rx * 1.05, y: f.y + fy * 0.55 - ry * 1.05, r: 0.42 }
   };
 }
-
-function axeHead() {
-  var reach = S * (0.6 + ARM);
-  return { x: P.x + Math.cos(P.axeA) * reach, y: P.y + Math.sin(P.axeA) * reach, r: S * 0.38 };
+function axeHead(f) {
+  var reach = 0.6 + ARM;
+  return { x: f.x + Math.cos(f.axeA) * reach, y: f.y + Math.sin(f.axeA) * reach, r: 0.38 };
 }
-function shieldPos() {
-  var reach = S * 1.45 + (P.bashT > 0 ? S * 0.7 * (P.bashT / 0.22) : 0);
-  return { x: P.x + Math.cos(P.shA) * reach, y: P.y + Math.sin(P.shA) * reach, r: S * 0.72 };
+function shieldPos(f) {
+  var reach = 1.45 + (f.bashT > 0 ? 0.7 * (f.bashT / 0.22) : 0);
+  return { x: f.x + Math.cos(f.shA) * reach, y: f.y + Math.sin(f.shA) * reach, r: 0.72 };
 }
 
 function splash(x, y, n, big) {
   for (var i = 0; i < n; i++) {
-    var a = Math.random() * Math.PI * 2, sp = (big ? 2.5 : 1.2) * S * (0.4 + Math.random());
-    splashes.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: S * (big ? 0.12 + Math.random() * 0.22 : 0.06 + Math.random() * 0.1), life: 1.2 + Math.random() * 1.5 });
+    var a = Math.random() * Math.PI * 2, sp = (big ? 2.5 : 1.2) * (0.4 + Math.random());
+    splashes.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: (big ? 0.12 + Math.random() * 0.22 : 0.06 + Math.random() * 0.1), life: 1.2 + Math.random() * 1.5 });
   }
 }
 
-function sever(name, p, hx, hy) {
-  D[name] = false;
+function startFall(f, why) {
+  if (f.falling || !f.alive) return;
+  f.falling = true; f.fallT = 0; f.fallWhy = why;
+  f.vx = 0; f.vy = 0;
+}
+function kill(f) { if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
+
+function sever(v, name, p, hx, hy, att) {
+  v[name] = false;
   var dx = p.x - hx, dy = p.y - hy, d = Math.hypot(dx, dy) || 1;
-  var sp = Math.min(axeSpeed, 14 * S) * 0.55 + 2 * S;
-  parts.push({ kind: name, x: p.x, y: p.y, vx: dx / d * sp + P.vx * 0.3, vy: dy / d * sp + P.vy * 0.3, a: Math.random() * 6, w: (Math.random() - 0.5) * 18, r: p.r });
+  var sp = Math.min(att.axeSpeed, 14) * 0.55 + 2;
+  parts.push({ kind: name, x: p.x, y: p.y, vx: dx / d * sp + att.vx * 0.3, vy: dy / d * sp + att.vy * 0.3, a: Math.random() * 6, w: (Math.random() - 0.5) * 18, r: p.r, skin: v.isAI ? '#b9a58c' : '#d8c3a5' });
   splash(p.x, p.y, 16, true);
+  if (name === 'head') kill(v);
 }
 
-function hitDummy(dt) {
-  var h = axeHead();
-  var dp = dummyParts();
-  var list = [['head', dp.head], ['armL', dp.armL], ['armR', dp.armR], ['torso', dp.torso]];
-  if (P.hitCd > 0) return;
+function knock(v, nx, ny, imp) {
+  v.vx += nx * imp; v.vy += ny * imp;
+  v.knockT = 0.45;
+}
+
+function hitTarget(att, def) {
+  if (att.hitCd > 0 || !att.armR || att.falling || !att.alive || def.falling || !def.alive) return;
+  var h = axeHead(att);
+  if (att.axeSpeed < 1.6) return;
+  // shield block
+  if (def.armL) {
+    var s = shieldPos(def);
+    if (Math.hypot(h.x - s.x, h.y - s.y) < h.r + s.r) {
+      att.hitCd = 0.2;
+      att.axeW *= -0.4;
+      var bx = def.x - att.x, by = def.y - att.y, bd = Math.hypot(bx, by) || 1;
+      knock(def, bx / bd, by / bd, Math.min(att.axeSpeed, 16) * 0.12);
+      splash(h.x, h.y, 2, false);
+      stats.blocks++;
+      return;
+    }
+  }
+  var bp = bodyParts(def);
+  var list = [['head', bp.head], ['armL', bp.armL], ['armR', bp.armR], ['torso', bp.torso]];
   for (var i = 0; i < list.length; i++) {
     var name = list[i][0], p = list[i][1];
-    if (name !== 'torso' && !D[name]) continue;
+    if (name !== 'torso' && !def[name]) continue;
     var d = Math.hypot(h.x - p.x, h.y - p.y);
-    if (d < h.r + p.r && axeSpeed > 1.6 * S) {
-      P.hitCd = 0.18;
-      D.hits++;
-      D.flash = 0.15;
-      var power = axeSpeed / S; // body-radii per second
-      var nx = dp.cx - P.x, ny = dp.cy - P.y, nd = Math.hypot(nx, ny) || 1;
-      var imp = Math.min(power, 16) * S * 0.35;
-      D.ovx += nx / nd * imp; D.ovy += ny / nd * imp;
-      D.wobV += (Math.random() < 0.5 ? -1 : 1) * Math.min(power, 16) * 0.9;
-      if (name !== 'torso' && power > 9.5) sever(name, p, h.x, h.y);
-      else splash(h.x, h.y, power > 6 ? 6 : 2, false);
-      // axe bounces off a bit
-      P.axeW *= -0.25;
+    if (d < h.r + p.r) {
+      att.hitCd = 0.18;
+      def.hits++; def.flash = 0.15;
+      var power = att.axeSpeed;
+      var nx = def.x - att.x, ny = def.y - att.y, nd = Math.hypot(nx, ny) || 1;
+      knock(def, nx / nd, ny / nd, Math.min(power, 18) * 0.55 + 1.5);
+      def.stunT = 0.25;
+      if (def.isAI) def.ai.retreatT = Math.max(def.ai.retreatT, 0.7 + Math.random() * 0.5);
+      if (name !== 'torso' && power > 9.5) sever(def, name, p, h.x, h.y, att);
+      else {
+        splash(h.x, h.y, power > 6 ? 6 : 2, false);
+        if (name === 'torso' && power > 6) {
+          def.torso += power > 13 ? 2 : 1;
+          if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); }
+        }
+      }
+      if (att.isAI) stats.aiHits++; else stats.pHits++;
+      att.axeW *= -0.25;
       break;
     }
   }
 }
 
-function shieldDummy() {
-  var s = shieldPos();
-  var dp = dummyParts();
-  var d = Math.hypot(s.x - dp.cx, s.y - dp.cy);
-  var closing = Math.hypot(P.vx, P.vy);
-  if (d < s.r + dp.torso.r + S * 0.3 && closing > 2 * S && P.bashCd > 0.25) {
-    var nx = dp.cx - P.x, ny = dp.cy - P.y, nd = Math.hypot(nx, ny) || 1;
-    D.ovx += nx / nd * closing * 1.2; D.ovy += ny / nd * closing * 1.2;
-    D.wobV += 6; D.flash = 0.12;
-    P.vx *= -0.3; P.vy *= -0.3;
-    P.bashCd = 0.25; // prevent repeat within same bash... keep simple
+function bashTarget(att, def) {
+  if (att.bashT <= 0 || !att.armL || att.falling || def.falling || !def.alive || att.bashHit) return;
+  var s = shieldPos(att);
+  var d = Math.hypot(s.x - def.x, s.y - def.y);
+  var closing = Math.hypot(att.vx, att.vy);
+  if (d < s.r + 0.95 + 0.3 && closing > 2) {
+    var nx = def.x - att.x, ny = def.y - att.y, nd = Math.hypot(nx, ny) || 1;
+    knock(def, nx / nd, ny / nd, closing * 1.5 + 4);
+    def.stunT = 0.35; def.flash = 0.12;
+    if (def.isAI) def.ai.retreatT = Math.max(def.ai.retreatT, 0.6);
+    att.vx *= -0.3; att.vy *= -0.3;
+    att.bashHit = true;
+    stats.bashes++;
   }
 }
 
-function update(dt) {
-  var r = S;
-  // movement input
+var stats = { pHits: 0, aiHits: 0, blocks: 0, bashes: 0, aiSwings: 0 };
+
+// ---------- player input -> fighter commands ----------
+function playerCommands() {
   var mv = stickVec(sticks.L);
   var kx = (keys.d ? 1 : 0) - (keys.a ? 1 : 0), ky = (keys.s ? 1 : 0) - (keys.w ? 1 : 0);
   if (kx || ky) { var kl = Math.hypot(kx, ky); mv = { x: kx / kl, y: ky / kl, m: 1 }; }
-  var ACC = 26 * r, MAXV = 6.2 * r, FR = 5.0;
-  P.vx += mv.x * ACC * dt; P.vy += mv.y * ACC * dt;
-  var fr = Math.exp(-FR * dt * (mv.m > 0 ? 0.45 : 1));
-  P.vx *= fr; P.vy *= fr;
-  var v = Math.hypot(P.vx, P.vy);
-  var vmax = P.bashT > 0 ? MAXV * 1.6 : MAXV;
-  if (v > vmax) { P.vx *= vmax / v; P.vy *= vmax / v; v = vmax; }
-  P.x += P.vx * dt; P.y += P.vy * dt;
-  // island edge: stop at the shore
-  var ex = (P.x - isl.x) / (isl.rx - r * 0.9), ey = (P.y - isl.y) / (isl.ry - r * 0.9);
-  var ed = Math.hypot(ex, ey);
-  if (ed > 1) {
-    P.x = isl.x + ex / ed * (isl.rx - r * 0.9); P.y = isl.y + ey / ed * (isl.ry - r * 0.9);
-    // remove outward velocity
-    var nx = ex / (isl.rx - r * 0.9), ny = ey / (isl.ry - r * 0.9), nl = Math.hypot(nx, ny);
-    nx /= nl; ny /= nl;
-    var vn = P.vx * nx + P.vy * ny;
-    if (vn > 0) { P.vx -= vn * nx; P.vy -= vn * ny; }
-  }
-  if (v > 0.6 * r) P.face = lerpAng(P.face, Math.atan2(P.vy, P.vx), 1 - Math.exp(-9 * dt));
-
-  // right stick / aim
-  var shieldMode = shieldHeld || keys.shift || rmb;
+  P.mv = mv;
+  var shieldMode = (shieldHeld || keys.shift || rmb) && P.armL;
+  P.shieldMode = shieldMode;
   var aim = null;
   var rv = stickVec(sticks.R);
   if (rv.m > 0) aim = Math.atan2(rv.y, rv.x);
   else if (!useTouch && mouse.has) {
-    var mdx = mouse.x - P.x, mdy = mouse.y - P.y;
-    if (Math.hypot(mdx, mdy) > r * 0.5) aim = Math.atan2(mdy, mdx);
+    var mw = s2w(mouse.x, mouse.y);
+    var mdx = mw.x - P.x, mdy = mw.y - P.y;
+    if (Math.hypot(mdx, mdy) > 0.5) aim = Math.atan2(mdy, mdx);
   }
-  if (!shieldMode) {
-    if (aim !== null) P.axeT = aim;
-    var res = springArm(P.axeA, P.axeW, P.axeT, dt); P.axeA = res[0]; P.axeW = res[1];
-    // shield rests on left-front
-    P.shT = P.face - 0.8;
-    var rs = springArm(P.shA, P.shW, P.shT, dt); P.shA = rs[0]; P.shW = rs[1];
+  if (aim !== null) { if (shieldMode) P.shT = aim; else P.axeT = aim; }
+  if (P.bashReq) { doBash(P); P.bashHit = false; P.bashReq = false; }
+}
+
+// ---------- AI ----------
+function hazardAhead(f, dx, dy, dist) {
+  // returns true if moving along (dx,dy) for dist leads to pit/edge/obstacle trouble
+  for (var s = 0.8; s <= dist; s += 0.8) {
+    var x = f.x + dx * s, y = f.y + dy * s;
+    if (!walkable(x, y, 0.9)) return true;
+  }
+  return false;
+}
+function safeDir(f, dx, dy, dist) {
+  var l = Math.hypot(dx, dy);
+  if (l < 0.001) return { x: 0, y: 0 };
+  dx /= l; dy /= l;
+  if (!hazardAhead(f, dx, dy, dist)) return { x: dx, y: dy };
+  var ai = f.ai;
+  var best = null;
+  for (var k = 1; k <= 7 && !best; k++) {
+    for (var si = 0; si < 2; si++) {
+      var sgn = si === 0 ? ai.avoidSide : -ai.avoidSide;
+      var a = Math.atan2(dy, dx) + sgn * k * 0.38;
+      var cx = Math.cos(a), cy = Math.sin(a);
+      if (!hazardAhead(f, cx, cy, dist)) { best = { x: cx, y: cy }; ai.avoidSide = sgn; break; }
+    }
+  }
+  if (!best) {
+    // head for island center
+    var cl = Math.hypot(f.x, f.y) || 1;
+    best = { x: -f.x / cl, y: -f.y / cl };
+  }
+  return best;
+}
+
+function aiThink(f, o, dt) {
+  var ai = f.ai;
+  var dx = o.x - f.x, dy = o.y - f.y, dist = Math.hypot(dx, dy) || 0.001;
+  // far away: follow a walkable path around pits and obstacles
+  if (dist > 5.5 && f.knockT <= 0) {
+    ai.pathT = (ai.pathT || 0) - dt;
+    if (ai.pathT <= 0 || !ai.path) { ai.path = findPath(f, o); ai.pathT = 0.5; }
+    if (ai.path && ai.path.length) {
+      var wp = ai.path[0];
+      for (var wi = 0; wi < ai.path.length; wi++) { if (Math.hypot(ai.path[wi].x - f.x, ai.path[wi].y - f.y) > 1.6) { wp = ai.path[wi]; break; } wp = ai.path[wi]; }
+      dx = wp.x - f.x; dy = wp.y - f.y;
+    }
+  }
+  var toO = Math.atan2(dy, dx);
+  ai.thinkT -= dt;
+  ai.circleT -= dt; ai.guardT -= dt; ai.retreatT -= dt; ai.coolT -= dt; ai.phaseT += dt;
+  if (ai.circleT <= 0) { ai.circleDir *= -1; ai.circleT = rr(1.2, 3); }
+
+  // perceived player swing (reaction delay handled by think interval)
+  var oSwinging = o.armR && o.axeSpeed > 6.5 && !o.shieldMode;
+
+  if (ai.thinkT <= 0) {
+    ai.thinkT = rr(0.14, 0.26); // reaction delay
+    var mx = 0, my = 0;
+    var dl = Math.hypot(dx, dy) || 0.001;
+    var ux = dx / dl, uy = dy / dl;
+    var px = -uy * ai.circleDir, py = ux * ai.circleDir;
+    var canFight = f.armR;
+    if (ai.retreatT > 0 || !canFight) {
+      mx = -ux * 0.9 + px * 0.4; my = -uy * 0.9 + py * 0.4;
+      if (!canFight && f.armL && dist < 3.2 && Math.random() < 0.3) { f.bashReq = true; }
+    } else if (dist > 4.2) {
+      mx = ux + px * 0.25; my = uy + py * 0.25;
+    } else if (dist < 2.6) {
+      mx = -ux * 0.6 + px * 0.8; my = -uy * 0.6 + py * 0.8;
+    } else {
+      mx = px * 0.9 + ux * (dist - 3.4) * 0.6; my = py * 0.9 + uy * (dist - 3.4) * 0.6;
+    }
+    var sd = safeDir(f, mx, my, dist > 4.2 ? 3.2 : 2.4);
+    var mm = Math.min(1, Math.hypot(mx, my));
+    ai.mvx = sd.x * mm; ai.mvy = sd.y * mm;
+
+    // guard: raise shield if opponent is swinging nearby
+    if (f.armL && oSwinging && dist < 5.5 && ai.guardT <= 0 && Math.random() < 0.72) ai.guardT = rr(0.35, 0.6);
+    // occasional bash
+    if (f.armL && dist < 3.0 && ai.guardT <= 0 && Math.random() < 0.12) { f.bashReq = true; ai.guardT = 0.3; }
+
+    // swing decisions
+    if (f.armR && ai.guardT <= 0 && ai.retreatT <= 0) {
+      if (ai.phase === 'idle' && dist < 4.6 && ai.coolT <= 0) {
+        ai.phase = 'wind'; ai.phaseT = 0; ai.side = Math.random() < 0.5 ? 1 : -1;
+      }
+    }
+    if (ai.phase === 'wind' && ai.phaseT > 0.22 + Math.random() * 0.15) { ai.phase = 'swing'; ai.phaseT = 0; stats.aiSwings++; }
+    if (ai.phase === 'swing' && ai.phaseT > 0.38) { ai.phase = 'idle'; ai.phaseT = 0; ai.coolT = rr(0.45, 1.1); }
+    if (ai.phase === 'wind' && dist > 6.5) { ai.phase = 'idle'; }
+  }
+
+  f.mv = { x: ai.mvx, y: ai.mvy, m: Math.hypot(ai.mvx, ai.mvy) };
+  // always keep clear of danger when coasting from knockback: handled by physics steering below
+  var guard = ai.guardT > 0 && f.armL;
+  f.shieldMode = guard;
+  if (guard) { f.shT = toO; f.axeT = f.face + 2.3; }
+  else if (f.armR) {
+    if (ai.phase === 'wind') f.axeT = toO + ai.side * 1.5;
+    else if (ai.phase === 'swing') f.axeT = toO - ai.side * 1.2;
+    else f.axeT = toO + ai.side * 0.9;
+    f.shT = f.face - 0.8;
+  } else { f.shT = f.face - 0.8; }
+  if (f.bashReq) { doBash(f); f.bashHit = false; f.bashReq = false; }
+}
+
+// ---------- fighter integration ----------
+function stepFighter(f, dt) {
+  if (!f.alive) return;
+  if (f.falling) {
+    f.fallT += dt;
+    if (f.fallT > 0.9) { f.alive = false; f.dead = true; }
+    return;
+  }
+  var mv = f.stunT > 0 ? { x: 0, y: 0, m: 0 } : f.mv;
+  var ACC = 26, MAXV = 6.2, FR = 5.0;
+  f.vx += mv.x * ACC * dt; f.vy += mv.y * ACC * dt;
+  var frRate = f.knockT > 0 ? 1.6 : FR * (mv.m > 0 ? 0.45 : 1);
+  var fr = Math.exp(-frRate * dt);
+  f.vx *= fr; f.vy *= fr;
+  var v = Math.hypot(f.vx, f.vy);
+  var vmax = f.bashT > 0 ? MAXV * 1.6 : (f.knockT > 0 ? MAXV * 2.4 : MAXV);
+  if (v > vmax) { f.vx *= vmax / v; f.vy *= vmax / v; v = vmax; }
+  var ox = f.x, oy = f.y;
+  f.x += f.vx * dt; f.y += f.vy * dt;
+
+  collideObstacles(f);
+  keepAISafe(f, ox, oy);
+
+  if (v > 0.6 && f.stunT <= 0) f.face = lerpAng(f.face, Math.atan2(f.vy, f.vx), 1 - Math.exp(-9 * dt));
+  else if (f.isAI) {
+    var o = P; f.face = lerpAng(f.face, Math.atan2(o.y - f.y, o.x - f.x), 1 - Math.exp(-5 * dt));
+  }
+
+  // arms
+  if (!f.shieldMode) {
+    var res = springArm(f.axeA, f.axeW, f.armR ? f.axeT : f.face + 2.3, dt); f.axeA = res[0]; f.axeW = res[1];
+    if (!f.isAI) f.shT = f.face - 0.8;
+    var rs = springArm(f.shA, f.shW, f.shT, dt); f.shA = rs[0]; f.shW = rs[1];
   } else {
-    if (aim !== null) P.shT = aim;
-    var rs2 = springArm(P.shA, P.shW, P.shT, dt); P.shA = rs2[0]; P.shW = rs2[1];
-    P.axeT = P.face + 2.3; // axe drops to rest, back-right
-    var ra = springArm(P.axeA, P.axeW, P.axeT, dt); P.axeA = ra[0]; P.axeW = ra[1];
+    var rs2 = springArm(f.shA, f.shW, f.shT, dt); f.shA = rs2[0]; f.shW = rs2[1];
+    f.axeT = f.face + 2.3;
+    var ra = springArm(f.axeA, f.axeW, f.axeT, dt); f.axeA = ra[0]; f.axeW = ra[1];
+  }
+  var h = axeHead(f);
+  if (f.prevHead) f.axeSpeed = Math.hypot(h.x - f.prevHead.x, h.y - f.prevHead.y) / dt;
+  f.prevHead = { x: h.x, y: h.y };
+  if (!f.armR) f.axeSpeed = 0;
+  f.trail.push({ x: h.x, y: h.y, sp: f.axeSpeed });
+  if (f.trail.length > 14) f.trail.shift();
+
+  f.hitCd = Math.max(0, f.hitCd - dt);
+  f.bashT = Math.max(0, f.bashT - dt);
+  f.bashCd = Math.max(0, f.bashCd - dt);
+  f.knockT = Math.max(0, f.knockT - dt);
+  f.stunT = Math.max(0, f.stunT - dt);
+  f.flash = Math.max(0, f.flash - dt);
+
+  // hazards: fall if body center goes into a pit or past the edge
+  if (edgeDist(f.x, f.y) < -0.2) startFall(f, 'edge');
+  else if (inPit(f.x, f.y, -0.15)) startFall(f, 'pit');
+}
+
+// AI won't walk into a pit or off the edge on its own; knockback (knockT) can still send it in
+function keepAISafe(f, ox, oy) {
+  if (!f.isAI || f.knockT > 0 || f.falling) return;
+  if (walkable(ox, oy, 0.1) && !walkable(f.x, f.y, 0.1)) {
+    var tx = f.x, ty = f.y;
+    f.x = tx; f.y = oy;
+    if (walkable(f.x, f.y, 0.1)) { f.vy *= 0.2; return; }
+    f.x = ox; f.y = ty;
+    if (walkable(f.x, f.y, 0.1)) { f.vx *= 0.2; return; }
+    f.x = ox; f.y = oy; f.vx *= 0.2; f.vy *= 0.2;
+  }
+}
+
+function collideObstacles(f) {
+  var br = 0.85;
+  for (var i = 0; i < map.obs.length; i++) {
+    var o = map.obs[i];
+    if (o.kind === 'wall') {
+      var dx = f.x - o.x, dy = f.y - o.y;
+      var ca = Math.cos(o.a), sa = Math.sin(o.a);
+      var lx = dx * ca + dy * sa, ly = -dx * sa + dy * ca;
+      var qx = clamp(lx, -o.hw, o.hw), qy = clamp(ly, -o.hh, o.hh);
+      var ex = lx - qx, ey = ly - qy, d = Math.hypot(ex, ey);
+      var nx, ny, push;
+      if (d > 0.0001) { if (d >= br) continue; nx = ex / d; ny = ey / d; push = br - d; }
+      else { // inside
+        if (o.hw - Math.abs(lx) < o.hh - Math.abs(ly)) { nx = lx >= 0 ? 1 : -1; ny = 0; push = o.hw - Math.abs(lx) + br; }
+        else { nx = 0; ny = ly >= 0 ? 1 : -1; push = o.hh - Math.abs(ly) + br; }
+      }
+      var wx = nx * ca - ny * sa, wy = nx * sa + ny * ca;
+      f.x += wx * push; f.y += wy * push;
+      var vn = f.vx * wx + f.vy * wy;
+      if (vn < 0) { f.vx -= vn * wx; f.vy -= vn * wy; }
+    } else {
+      var ddx = f.x - o.x, ddy = f.y - o.y, dd = Math.hypot(ddx, ddy), minD = o.r + br;
+      if (dd < minD) {
+        var ux = dd > 0.0001 ? ddx / dd : 1, uy = dd > 0.0001 ? ddy / dd : 0;
+        f.x = o.x + ux * minD; f.y = o.y + uy * minD;
+        var vn2 = f.vx * ux + f.vy * uy;
+        if (vn2 < 0) { f.vx -= vn2 * ux; f.vy -= vn2 * uy; }
+      }
+    }
+  }
+}
+
+function endRound(winner, text) {
+  if (round.over) return;
+  round.over = true; round.t = 0; round.winner = winner; round.text = text;
+  if (winner === 'p') score.p++; else if (winner === 'a') score.a++;
+}
+
+function update(dt) {
+  simTime += dt;
+  if (round.over) {
+    round.t += dt;
+    // let falls finish animating
+    if (P.falling && P.alive) stepFighter(P, dt);
+    if (A.falling && A.alive) stepFighter(A, dt);
+    if (round.t > 3.2) nextRound();
+  } else {
+    playerCommands();
+    aiThink(A, P, dt);
+    stepFighter(P, dt);
+    stepFighter(A, dt);
+
+    if (!P.shieldMode) hitTarget(P, A);
+    if (!A.shieldMode) hitTarget(A, P);
+    bashTarget(P, A);
+    bashTarget(A, P);
+
+    // body separation
+    if (!P.falling && !A.falling && P.alive && A.alive) {
+      var dd = Math.hypot(P.x - A.x, P.y - A.y), minD = 1.75;
+      if (dd < minD && dd > 0.001) {
+        var px = (P.x - A.x) / dd, py = (P.y - A.y) / dd, push = (minD - dd) / 2;
+        P.x += px * push; P.y += py * push; A.x -= px * push; A.y -= py * push;
+      }
+    }
+
+    var pDead = !P.alive || P.falling, aDead = !A.alive || A.falling;
+    if (pDead || aDead) {
+      var why = function (f) { return f.falling ? (f.fallWhy === 'pit' ? ' (pit)' : ' (fell off)') : ''; };
+      if (pDead && aDead) endRound(null, 'DRAW');
+      else if (aDead) endRound('p', 'YOU WIN' + why(A));
+      else endRound('a', 'YOU LOSE' + why(P));
+    }
   }
 
-  // axe head speed
-  var h = axeHead();
-  if (P.prevHead) {
-    axeSpeed = Math.hypot(h.x - P.prevHead.x, h.y - P.prevHead.y) / dt;
-  }
-  P.prevHead = { x: h.x, y: h.y };
-  swingPower = axeSpeed / r;
-  trail.push({ x: h.x, y: h.y, a: P.axeA, sp: swingPower });
-  if (trail.length > 14) trail.shift();
-
-  P.hitCd = Math.max(0, P.hitCd - dt);
-  P.bashT = Math.max(0, P.bashT - dt);
-  P.bashCd = Math.max(0, P.bashCd - dt);
-  if (!shieldMode) hitDummy(dt);
-  shieldDummy();
-
-  // keep warrior out of dummy body
-  var dp = dummyParts();
-  var dd = Math.hypot(P.x - dp.cx, P.y - dp.cy), minD = r * 1.75;
-  if (dd < minD && dd > 0.001) {
-    var px = (P.x - dp.cx) / dd, py = (P.y - dp.cy) / dd;
-    P.x = dp.cx + px * minD; P.y = dp.cy + py * minD;
-    D.ovx -= px * 1.5 * r * dt * 10; D.ovy -= py * 1.5 * r * dt * 10;
-  }
-
-  // dummy wobble springs
-  D.wobV += (-60 * D.wob - 7 * D.wobV) * dt; D.wob += D.wobV * dt;
-  D.ovx += (-40 * D.ox - 6 * D.ovx) * dt; D.ox += D.ovx * dt;
-  D.ovy += (-40 * D.oy - 6 * D.ovy) * dt; D.oy += D.ovy * dt;
-  D.flash = Math.max(0, D.flash - dt);
-
-  // severed parts tumble
   for (var i = 0; i < parts.length; i++) {
     var q = parts[i];
     q.x += q.vx * dt; q.y += q.vy * dt; q.a += q.w * dt;
-    var f = Math.exp(-2.2 * dt); q.vx *= f; q.vy *= f; q.w *= f;
+    var f2 = Math.exp(-2.2 * dt); q.vx *= f2; q.vy *= f2; q.w *= f2;
   }
   for (var j = splashes.length - 1; j >= 0; j--) {
     var s = splashes[j];
@@ -330,46 +766,44 @@ function update(dt) {
     s.life -= dt;
     if (s.life <= 0) splashes.splice(j, 1);
   }
+  updateCam(dt);
 }
 
 // ---------- drawing ----------
 function circle(x, y, r, fill, stroke, lw) {
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.beginPath(); ctx.arc(x, y, Math.max(0.01, r), 0, Math.PI * 2);
   if (fill) { ctx.fillStyle = fill; ctx.fill(); }
   if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.stroke(); }
 }
 
 function drawBody(x, y, face, opt) {
-  var r = S;
+  var r = 1;
   ctx.save();
   ctx.translate(x, y); ctx.rotate(face);
-  // legs hints
   ctx.fillStyle = opt.suit;
   ctx.fillRect(r * 0.1, -r * 0.55, r * 0.55, r * 0.3);
   ctx.fillRect(r * 0.1, r * 0.25, r * 0.55, r * 0.3);
-  // shoulders / torso
   ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 0.62, r * 0.95, 0, 0, Math.PI * 2);
   ctx.fillStyle = opt.flash ? '#f2e6d0' : opt.suit; ctx.fill();
-  ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2; ctx.stroke();
-  // bald head
-  circle(r * 0.22, 0, r * 0.46, opt.flash ? '#fff4e0' : opt.skin, '#1d1712', 2);
+  ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2 / cam.zoom; ctx.stroke();
+  if (opt.head) circle(r * 0.22, 0, r * 0.46, opt.flash ? '#fff4e0' : opt.skin, '#1d1712', 2 / cam.zoom);
+  else circle(r * 0.3, 0, r * 0.22, '#7a1f1a');
   ctx.restore();
 }
 
 function drawArm(x, y, ang, len, color) {
-  ctx.strokeStyle = color; ctx.lineWidth = S * 0.26; ctx.lineCap = 'round';
+  ctx.strokeStyle = color; ctx.lineWidth = 0.26; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len); ctx.stroke();
 }
 
-function drawAxe() {
-  var r = S;
-  var sx = P.x + Math.cos(P.face + 1.4) * r * 0.8, sy = P.y + Math.sin(P.face + 1.4) * r * 0.8;
-  var hx = P.x + Math.cos(P.axeA) * r * (0.6 + ARM), hy = P.y + Math.sin(P.axeA) * r * (0.6 + ARM);
+function drawAxe(f) {
+  var r = 1;
+  var sx = f.x + Math.cos(f.face + 1.4) * r * 0.8, sy = f.y + Math.sin(f.face + 1.4) * r * 0.8;
+  var hx = f.x + Math.cos(f.axeA) * r * (0.6 + ARM), hy = f.y + Math.sin(f.axeA) * r * (0.6 + ARM);
   ctx.strokeStyle = '#6b4a2b'; ctx.lineWidth = r * 0.16; ctx.lineCap = 'round';
-  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(hx + Math.cos(P.axeA) * r * 0.2, hy + Math.sin(P.axeA) * r * 0.2); ctx.stroke();
-  // head: wedge perpendicular to handle
-  ctx.save(); ctx.translate(hx, hy); ctx.rotate(P.axeA);
-  ctx.fillStyle = '#9a9a92'; ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(hx + Math.cos(f.axeA) * r * 0.2, hy + Math.sin(f.axeA) * r * 0.2); ctx.stroke();
+  ctx.save(); ctx.translate(hx, hy); ctx.rotate(f.axeA);
+  ctx.fillStyle = '#9a9a92'; ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = 1.5 / cam.zoom;
   ctx.beginPath(); ctx.moveTo(-r * 0.28, -r * 0.12); ctx.lineTo(r * 0.22, -r * 0.12);
   ctx.quadraticCurveTo(r * 0.42, -r * 0.62, -r * 0.05, -r * 0.78);
   ctx.lineTo(-r * 0.3, -r * 0.55); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -379,102 +813,141 @@ function drawAxe() {
   ctx.restore();
 }
 
-function drawShield() {
-  var s = shieldPos();
-  circle(s.x, s.y, s.r, '#6e5636', '#2a2016', 2);
-  circle(s.x, s.y, s.r * 0.72, null, '#8d7248', 2);
-  circle(s.x, s.y, s.r * 0.2, '#a8a49a', '#2a2a28', 1.5);
-  // arm to shield
-  var sx = P.x + Math.cos(P.face - 1.4) * S * 0.8, sy = P.y + Math.sin(P.face - 1.4) * S * 0.8;
-  ctx.strokeStyle = '#c9ad8c'; ctx.lineWidth = S * 0.24; ctx.lineCap = 'round';
+function drawShield(f) {
+  var s = shieldPos(f);
+  circle(s.x, s.y, s.r, '#6e5636', '#2a2016', 2 / cam.zoom);
+  circle(s.x, s.y, s.r * 0.72, null, '#8d7248', 2 / cam.zoom);
+  circle(s.x, s.y, s.r * 0.2, '#a8a49a', '#2a2a28', 1.5 / cam.zoom);
+  var sx = f.x + Math.cos(f.face - 1.4) * 0.8, sy = f.y + Math.sin(f.face - 1.4) * 0.8;
+  ctx.strokeStyle = f.isAI ? '#b9a58c' : '#c9ad8c'; ctx.lineWidth = 0.24; ctx.lineCap = 'round';
   ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(s.x, s.y); ctx.stroke();
-  circle(s.x, s.y, s.r, null, '#2a2016', 2);
+  circle(s.x, s.y, s.r, null, '#2a2016', 2 / cam.zoom);
 }
 
-function drawDummy() {
-  var dp = dummyParts();
-  var r = S;
-  // post
-  ctx.strokeStyle = '#4a3826'; ctx.lineWidth = r * 0.22;
-  ctx.beginPath(); ctx.moveTo(D.x, D.y); ctx.lineTo(D.x - r * 0.9, D.y + r * 1.3); ctx.stroke();
-  circle(D.x - r * 0.9, D.y + r * 1.3, r * 0.22, '#3a2c1e');
-  var flash = D.flash > 0;
-  var skin = '#b9a58c', suit = '#5a5248';
-  // arms (drawn under body)
-  ctx.save(); ctx.translate(dp.cx, dp.cy); ctx.rotate(dp.f);
-  ctx.strokeStyle = flash ? '#f2e6d0' : skin; ctx.lineWidth = r * 0.26; ctx.lineCap = 'round';
-  if (D.armR) { ctx.beginPath(); ctx.moveTo(r * 0.2, r * 0.8); ctx.lineTo(r * 0.55, r * 1.05); ctx.stroke(); circle(r * 0.55, r * 1.05, r * 0.3, flash ? '#f2e6d0' : skin); }
-  if (D.armL) { ctx.beginPath(); ctx.moveTo(r * 0.2, -r * 0.8); ctx.lineTo(r * 0.55, -r * 1.05); ctx.stroke(); circle(r * 0.55, -r * 1.05, r * 0.3, flash ? '#f2e6d0' : skin); }
-  ctx.restore();
-  drawBody(dp.cx, dp.cy, dp.f, { suit: suit, skin: skin, flash: flash });
-  if (!D.head) {
-    // stump
-    circle(dp.head.x, dp.head.y, r * 0.22, '#7a1f1a');
+function drawFighter(f) {
+  if (!f.alive && !f.falling) {
+    // corpse
+    if (f.dead && !f.fellOut) { }
   }
+  if (!f.alive) {
+    if (f.falling) return; // fully fallen
+  }
+  var r = 1;
+  var skin = f.isAI ? '#b9a58c' : '#d8c3a5', suit = f.isAI ? '#4d5560' : '#4a3326';
+  ctx.save();
+  if (f.falling) {
+    var k = clamp(1 - f.fallT / 0.9, 0, 1);
+    ctx.globalAlpha = k;
+    ctx.translate(f.x, f.y); ctx.scale(Math.max(0.05, k), Math.max(0.05, k)); ctx.translate(-f.x, -f.y);
+  }
+  if (f.armL) drawShield(f);
+  if (f.armR) {
+    var shx = f.x + Math.cos(f.face + 1.4) * r * 0.8, shy = f.y + Math.sin(f.face + 1.4) * r * 0.8;
+    drawArm(shx, shy, f.axeA, r * (0.6 + ARM) * 0.8, skin);
+  }
+  drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head });
+  if (f.armR) drawAxe(f);
+  ctx.restore();
+  ctx.globalAlpha = 1;
 }
 
-function draw() {
-  var r = S;
-  // data-free simple water
-  ctx.fillStyle = '#16303c'; ctx.fillRect(0, 0, W, H);
-  ctx.strokeStyle = 'rgba(120,160,170,0.10)'; ctx.lineWidth = 1;
-  var g = r * 1.5;
+function drawTrail(f) {
+  if (!f.armR || f.trail.length < 2 || f.falling) return;
+  for (var t = 1; t < f.trail.length; t++) {
+    var a0 = f.trail[t - 1], a1 = f.trail[t];
+    if (a1.sp < 4) continue;
+    ctx.globalAlpha = clamp((a1.sp - 4) / 10, 0, 1) * 0.35 * (t / f.trail.length);
+    ctx.strokeStyle = f.isAI ? '#f0c8b8' : '#e8e0c8'; ctx.lineWidth = 0.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function polyPath(pts) {
   ctx.beginPath();
-  for (var gx = 0; gx < W; gx += g) { ctx.moveTo(gx, 0); ctx.lineTo(gx, H); }
-  for (var gy = 0; gy < H; gy += g) { ctx.moveTo(0, gy); ctx.lineTo(W, gy); }
-  ctx.stroke();
-  // island
-  ctx.beginPath(); ctx.ellipse(isl.x, isl.y, isl.rx + r * 0.25, isl.ry + r * 0.25, 0, 0, Math.PI * 2); ctx.fillStyle = '#8a7a52'; ctx.fill();
-  ctx.beginPath(); ctx.ellipse(isl.x, isl.y, isl.rx, isl.ry, 0, 0, Math.PI * 2); ctx.fillStyle = '#6f7444'; ctx.fill();
+  for (var i = 0; i < pts.length; i++) { if (i === 0) ctx.moveTo(pts[i].x, pts[i].y); else ctx.lineTo(pts[i].x, pts[i].y); }
+  ctx.closePath();
+}
+
+function drawWorld() {
+  var z = cam.zoom;
+  ctx.save();
+  ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-cam.x, -cam.y);
+  // island rim
+  ctx.beginPath(); ctx.ellipse(0, 0, map.rx + 0.25, map.ry + 0.25, 0, 0, Math.PI * 2); ctx.fillStyle = '#8a7a52'; ctx.fill();
+  ctx.beginPath(); ctx.ellipse(0, 0, map.rx, map.ry, 0, 0, Math.PI * 2); ctx.fillStyle = '#6f7444'; ctx.fill();
   ctx.save(); ctx.clip();
-  ctx.strokeStyle = 'rgba(30,40,20,0.13)';
+  ctx.strokeStyle = 'rgba(30,40,20,0.13)'; ctx.lineWidth = 1 / z;
+  var g = 1.5;
   ctx.beginPath();
-  for (var ix = isl.x - isl.rx; ix < isl.x + isl.rx; ix += g) { ctx.moveTo(ix, isl.y - isl.ry); ctx.lineTo(ix, isl.y + isl.ry); }
-  for (var iy = isl.y - isl.ry; iy < isl.y + isl.ry; iy += g) { ctx.moveTo(isl.x - isl.rx, iy); ctx.lineTo(isl.x + isl.rx, iy); }
+  for (var ix = -map.rx; ix < map.rx; ix += g) { ctx.moveTo(ix, -map.ry); ctx.lineTo(ix, map.ry); }
+  for (var iy = -map.ry; iy < map.ry; iy += g) { ctx.moveTo(-map.rx, iy); ctx.lineTo(map.rx, iy); }
   ctx.stroke();
+  // pits
+  for (var i = 0; i < map.pits.length; i++) {
+    var p = map.pits[i];
+    polyPath(p.pts); ctx.fillStyle = '#8a7a52'; ctx.fill();
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(0.9, 0.9); ctx.translate(-p.x, -p.y);
+    polyPath(p.pts); ctx.fillStyle = '#0a141a'; ctx.fill();
+    ctx.restore();
+  }
   ctx.restore();
 
-  // splashes
-  for (var i = 0; i < splashes.length; i++) {
-    var s = splashes[i];
-    ctx.globalAlpha = clamp(s.life, 0, 1) * 0.9;
-    circle(s.x, s.y, s.r, '#9e1b1b');
+  // obstacles
+  for (var k = 0; k < map.obs.length; k++) {
+    var o = map.obs[k];
+    if (o.kind === 'wall') {
+      ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(o.a);
+      ctx.fillStyle = '#5d564b'; ctx.strokeStyle = '#2a2620'; ctx.lineWidth = 2 / z;
+      ctx.fillRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2); ctx.strokeRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2);
+      ctx.restore();
+    } else if (o.kind === 'pillar') {
+      circle(o.x + 0.15, o.y + 0.2, o.r, 'rgba(0,0,0,0.25)');
+      circle(o.x, o.y, o.r, '#8c8478', '#3a342c', 2 / z);
+      circle(o.x, o.y, o.r * 0.6, null, '#6e675c', 2 / z);
+    } else {
+      circle(o.x + 0.15, o.y + 0.2, o.r, 'rgba(0,0,0,0.22)');
+      circle(o.x, o.y, o.r, '#6b655c', '#34302a', 2 / z);
+    }
+  }
+
+  for (var s = 0; s < splashes.length; s++) {
+    var sp = splashes[s];
+    ctx.globalAlpha = clamp(sp.life, 0, 1) * 0.9;
+    circle(sp.x, sp.y, sp.r, '#9e1b1b');
   }
   ctx.globalAlpha = 1;
 
-  // severed parts
-  for (var k = 0; k < parts.length; k++) {
-    var q = parts[k];
-    ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(q.a);
-    if (q.kind === 'head') { circle(0, 0, q.r, '#b9a58c', '#1d1712', 2); circle(-q.r * 0.6, 0, q.r * 0.35, '#7a1f1a'); }
-    else { ctx.strokeStyle = '#b9a58c'; ctx.lineWidth = r * 0.26; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(-q.r, 0); ctx.lineTo(q.r * 0.6, 0); ctx.stroke(); circle(q.r * 0.6, 0, r * 0.28, '#b9a58c', '#1d1712', 1.5); circle(-q.r, 0, r * 0.16, '#7a1f1a'); }
+  for (var q = 0; q < parts.length; q++) {
+    var pt = parts[q];
+    ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(pt.a);
+    if (pt.kind === 'head') { circle(0, 0, pt.r, pt.skin, '#1d1712', 2 / z); circle(-pt.r * 0.6, 0, pt.r * 0.35, '#7a1f1a'); }
+    else { ctx.strokeStyle = pt.skin; ctx.lineWidth = 0.26; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(-pt.r, 0); ctx.lineTo(pt.r * 0.6, 0); ctx.stroke(); circle(pt.r * 0.6, 0, 0.28, pt.skin, '#1d1712', 1.5 / z); circle(-pt.r, 0, 0.16, '#7a1f1a'); }
     ctx.restore();
   }
 
-  drawDummy();
+  drawTrail(P); drawTrail(A);
+  drawFighter(A);
+  drawFighter(P);
+  ctx.restore();
+}
 
-  // axe trail
-  if (trail.length > 1) {
-    for (var t = 1; t < trail.length; t++) {
-      var a0 = trail[t - 1], a1 = trail[t];
-      if (a1.sp < 4) continue;
-      ctx.globalAlpha = clamp((a1.sp - 4) / 10, 0, 1) * 0.35 * (t / trail.length);
-      ctx.strokeStyle = '#e8e0c8'; ctx.lineWidth = r * 0.5; ctx.lineCap = 'round';
-      ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y); ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-  }
+function draw() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  // water / void
+  ctx.fillStyle = '#16303c'; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(120,160,170,0.10)'; ctx.lineWidth = 1;
+  var g = S0 * 1.5;
+  var offx = ((-cam.x * cam.zoom + W / 2) % g + g) % g, offy = ((-cam.y * cam.zoom + H / 2) % g + g) % g;
+  ctx.beginPath();
+  for (var gx = offx - g; gx < W; gx += g) { ctx.moveTo(gx, 0); ctx.lineTo(gx, H); }
+  for (var gy = offy - g; gy < H; gy += g) { ctx.moveTo(0, gy); ctx.lineTo(W, gy); }
+  ctx.stroke();
 
-  // warrior: shield arm behind/left, body, axe arm
-  var shieldMode = shieldHeld || keys.shift || rmb;
-  drawShield();
-  var shx = P.x + Math.cos(P.face + 1.4) * r * 0.8, shy = P.y + Math.sin(P.face + 1.4) * r * 0.8;
-  drawArm(shx, shy, P.axeA, r * (0.6 + ARM) * 0.8, '#c9ad8c');
-  drawBody(P.x, P.y, P.face, { suit: '#4a3326', skin: '#d8c3a5', flash: false });
-  drawAxe();
-
-  drawControls(shieldMode);
+  drawWorld();
+  drawControls();
   drawHud();
+  if (round.over) drawRoundOver();
 }
 
 function drawStick(home, st, label) {
@@ -490,10 +963,9 @@ function drawStick(home, st, label) {
   ctx.globalAlpha = 1;
 }
 
-function drawControls(shieldMode) {
-  if (!useTouch && sticks.L === null && sticks.R === null) {
-    // desktop hint
-  } else {
+function drawControls() {
+  var shieldMode = P.shieldMode;
+  if (useTouch || sticks.L !== null || sticks.R !== null) {
     drawStick(leftHome, sticks.L, 'MOVE');
     drawStick(rightHome, sticks.R, shieldMode ? 'SHIELD' : 'AXE');
   }
@@ -507,43 +979,80 @@ function drawControls(shieldMode) {
   ctx.globalAlpha = 1;
 }
 
+function lostList(f) {
+  var m = [];
+  if (!f.armR) m.push('axe arm'); if (!f.armL) m.push('shield arm');
+  if (f.torso > 0) m.push('body ' + f.torso + '/4');
+  return m.join(', ');
+}
+
 function drawHud() {
-  var x = 12, y = 14 + 0;
+  var x = 12, y = 14;
   ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 4, y - 4, 150, 34);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
   ctx.fillText('SWING POWER', x, y + 9);
-  var pw = clamp(swingPower / 14, 0, 1);
+  var pw = clamp(P.axeSpeed / 14, 0, 1);
   ctx.fillStyle = '#3a3028'; ctx.fillRect(x, y + 15, 140, 9);
   ctx.fillStyle = pw > 9.5 / 14 ? '#c8402c' : '#c9a45a'; ctx.fillRect(x, y + 15, 140 * pw, 9);
-  ctx.fillStyle = '#e8dcc0'; ctx.font = '11px sans-serif';
-  var missing = [];
-  if (!D.head) missing.push('head'); if (!D.armL) missing.push('left arm'); if (!D.armR) missing.push('right arm');
-  ctx.fillText('Dummy hits: ' + D.hits + (missing.length ? '  lost: ' + missing.join(', ') : ''), x, y + 42);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif';
+  ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI', x, y + 44);
+  ctx.font = '11px sans-serif';
+  var lp = lostList(P), la = lostList(A);
+  if (lp) ctx.fillText('You lost: ' + lp, x, y + 60);
+  if (la) ctx.fillText('AI lost: ' + la, x, y + (lp ? 74 : 60));
+  // seed small bottom-left
+  ctx.globalAlpha = 0.6;
+  ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
+  ctx.fillText('seed ' + map.seed, 8, H - 6);
+  ctx.globalAlpha = 1;
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
-    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash', x, H - 10);
+    ctx.textAlign = 'center';
+    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash', W / 2, H - 8);
+    ctx.textAlign = 'left';
     ctx.globalAlpha = 1;
   }
+}
+
+function drawRoundOver() {
+  ctx.fillStyle = 'rgba(0,0,0,' + (0.45 * clamp(round.t / 0.5, 0, 1)) + ')';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = round.winner === 'p' ? '#e8dcc0' : '#e0705a';
+  ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.11) + 'px sans-serif';
+  ctx.fillText(round.text, W / 2, H / 2 - 10);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 18px sans-serif';
+  ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI', W / 2, H / 2 + 26);
+  ctx.font = '13px sans-serif'; ctx.globalAlpha = 0.8;
+  ctx.fillText('tap for next round', W / 2, H / 2 + 52);
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left';
 }
 
 // ---------- loop ----------
 var last = performance.now();
 function frame(now) {
   var dt = Math.min(0.033, (now - last) / 1000); last = now;
-  // fixed substeps for stable springs
   var n = 2, h = dt / n;
   for (var i = 0; i < n; i++) update(h);
   draw();
   requestAnimationFrame(frame);
 }
 resize();
-resetAll();
+startRound(randomSeed());
 requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
-  state: function () { return { P: P, D: D, parts: parts.length, axeSpeed: swingPower, W: W, H: H, shieldBtn: shieldBtn, isl: isl, S: S }; },
-  reset: resetAll
+  state: function () {
+    return { P: P, A: A, cam: cam, map: map, score: score, round: round, stats: stats, W: W, H: H, S0: S0, shieldBtn: shieldBtn, simTime: simTime };
+  },
+  newMap: function (s) { startRound(s === undefined ? randomSeed() : s); },
+  screenOf: function (x, y) { return w2s(x, y); },
+  walkable: walkable,
+  pathExists: pathExists,
+  fall: function (who, why) { startFall(who === 'A' ? A : P, why || 'pit'); },
+  place: function (who, x, y) { var f = who === 'A' ? A : P; f.x = x; f.y = y; f.vx = 0; f.vy = 0; }
 };
 })();
 </script>
