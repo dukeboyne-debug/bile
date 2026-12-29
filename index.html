@@ -899,7 +899,7 @@ function startRound(newSeed) {
   parts = []; splashes = []; rings = []; pendingBash = 0; lastShieldTap = -9;
   round = { over: false, text: '', t: 0, winner: null };
   simTime = 0;
-  cam.x = (P.x + A.x) / 2; cam.y = (P.y + A.y) / 2; cam.zoom = targetZoom();
+  snapCam();
 }
 function randomSeed() { return (Math.random() * 1e9) >>> 0; }
 
@@ -1118,30 +1118,92 @@ function pollGamepad() {
 
 // ---------- camera ----------
 var cam = { x: 0, y: 0, zoom: 20, followPlayer: false };
-function fitZoom() {
-  var pad = 7;
-  var dx = Math.abs(P.x - A.x) + pad, dy = Math.abs(P.y - A.y) + pad;
-  return Math.min(W / dx, H / dy);
-}
+var CAM_BODY = 0.6;  // fighters stay inside the middle 60% of the screen
+var CAM_LOOK = 0.7;  // look-ahead points stay inside the middle 70%
 function zoomFloor() { return S0 * 0.62; } // readable cap on zoom-out
-function targetZoom() {
-  var zMax = S0 * 1.2;
-  var z = fitZoom();
-  cam.followPlayer = z < zoomFloor() && !round.over;
-  return clamp(z, Math.min(zoomFloor(), zMax), zMax);
+// look-ahead offset: along velocity when moving, along facing when still; never zero while alive
+function lookTarget(f) {
+  if (!f.alive || f.falling) return { x: 0, y: 0 };
+  var sp = Math.hypot(f.vx, f.vy), dx = Math.cos(f.face), dy = Math.sin(f.face);
+  if (f.knockT > 0) sp = 0; // being knocked around isn't intent
+  else if (sp > 0.6) { dx = f.vx / sp; dy = f.vy / sp; }
+  var d = f.disc ? 6 + 0.6 * Math.min(sp, 17) : 4 + 0.8 * Math.min(sp, 6.2);
+  return { x: dx * d, y: dy * d };
 }
+function updateLook(f, dt) {
+  var t = lookTarget(f);
+  if (!f.look) { f.look = t; return; }
+  var k = 1 - Math.exp(-2.6 * dt); // smoothed offset: a flip glides instead of snapping
+  f.look.x += (t.x - f.look.x) * k; f.look.y += (t.y - f.look.y) * k;
+}
+// one axis: choose a centre and the zoom that fits both bodies and both look-ahead points
+function fitAxis(p, pl, a, al, size) {
+  var lo = Math.min(p, a), hi = Math.max(p, a);
+  var L = Math.min(lo, p + pl, a + al), R = Math.max(hi, p + pl, a + al);
+  var z = Math.min(size * CAM_BODY / Math.max(hi - lo, 0.01), size * CAM_LOOK / Math.max(R - L, 0.01));
+  // range of centres that satisfies both constraints at this zoom
+  var hb = size * CAM_BODY / 2 / z, hl = size * CAM_LOOK / 2 / z;
+  var c0 = Math.max(hi - hb, R - hl), c1 = Math.min(lo + hb, L + hl);
+  if (c0 > c1) { // constraints conflict: zoom out until one centre fits both
+    var best = (lo + hi) / 2, bz = 0;
+    for (var i = 0; i <= 16; i++) {
+      var c = L + (R - L) * i / 16;
+      var zz = Math.min(size * CAM_BODY / 2 / Math.max(Math.abs(p - c), Math.abs(a - c), 0.01), size * CAM_LOOK / 2 / Math.max(c - L, R - c, 0.01));
+      if (zz > bz) { bz = zz; best = c; }
+    }
+    return { c: best, z: bz };
+  }
+  return { c: clamp((L + R) / 2, c0, c1), z: z, c0: c0, c1: c1 };
+}
+function axisAt(p, pl, a, al, size, z) {
+  var lo = Math.min(p, a), hi = Math.max(p, a);
+  var L = Math.min(lo, p + pl), R = Math.max(hi, p + pl);
+  L = Math.min(L, a + al); R = Math.max(R, a + al);
+  var hb = size * CAM_BODY / 2 / z, hl = size * CAM_LOOK / 2 / z;
+  var c0 = Math.max(hi - hb, R - hl), c1 = Math.min(lo + hb, L + hl);
+  if (c0 > c1) return (c0 + c1) / 2;
+  return clamp((L + R) / 2, c0, c1);
+}
+// capped zoom: frame the player and the player's look-ahead, leaning a little toward the AI
+function soloAxis(p, pl, a, size, z) {
+  var view = size / z, hb = view * CAM_BODY / 2, hl = view * 0.42;
+  var lean = clamp((a - p) * 0.25, -view * 0.08, view * 0.08);
+  if (lean * pl < 0) lean *= clamp(1 + (pl * (lean < 0 ? -1 : 1)) / 4, 0, 1); // heading away: drop the lean
+  var c = p + pl * 0.75 + lean;
+  // keep the look-ahead in view where possible, but the player stays in the middle region first
+  c = clamp(c, p + pl - hl, p + pl + hl);
+  return p + clamp(c - p, -hb, hb);
+}
+function camGoal() {
+  if (!P.look) updateLook(P, 0);
+  if (!A.look) updateLook(A, 0);
+  var zMax = S0 * 1.2, zMin = Math.min(zoomFloor(), zMax);
+  var fx = fitAxis(P.x, P.look.x, A.x, A.look.x, W), fy = fitAxis(P.y, P.look.y, A.y, A.look.y, H);
+  var fit = Math.min(fx.z, fy.z);
+  // hysteresis so the mode doesn't flap at the cap
+  cam.followPlayer = !round.over && P.alive && fit < zMin * (cam.followPlayer ? 1.08 : 1.0);
+  var z = clamp(fit, zMin, zMax);
+  if (cam.followPlayer) { z = zMin; return { x: soloAxis(P.x, P.look.x, A.x, W, z), y: soloAxis(P.y, P.look.y, A.y, H, z), z: z }; }
+  if (fit < zMin) return { x: (P.x + A.x) / 2, y: (P.y + A.y) / 2, z: z };
+  return { x: axisAt(P.x, P.look.x, A.x, A.look.x, W, z), y: axisAt(P.y, P.look.y, A.y, A.look.y, H, z), z: z };
+}
+function snapCam() { cam.followPlayer = false; var g = camGoal(); cam.x = g.x; cam.y = g.y; cam.zoom = g.z; }
 function updateCam(dt) {
-  var tz = targetZoom();
-  var tx, ty;
-  if (cam.followPlayer && P.alive) {
-    // look a bit ahead toward the AI
-    var dx = A.x - P.x, dy = A.y - P.y, dl = Math.hypot(dx, dy) || 1;
-    var lead = Math.min(dl * 0.25, (Math.min(W, H) / tz) * 0.18);
-    tx = P.x + dx / dl * lead; ty = P.y + dy / dl * lead;
-  } else { tx = (P.x + A.x) / 2; ty = (P.y + A.y) / 2; }
-  cam.zoom += (tz - cam.zoom) * (1 - Math.exp(-3 * dt));
-  cam.x += (tx - cam.x) * (1 - Math.exp(-4 * dt));
-  cam.y += (ty - cam.y) * (1 - Math.exp(-4 * dt));
+  updateLook(P, dt); updateLook(A, dt);
+  var g = camGoal();
+  // zoom out a bit faster than in
+  cam.zoom += (g.z - cam.zoom) * (1 - Math.exp(-(g.z < cam.zoom ? 3.2 : 2.0) * dt));
+  // track the player's motion more tightly on a fast disc so it doesn't lag behind
+  var rate = 3.6 + (P.disc ? Math.min(Math.hypot(P.vx, P.vy), 17) * 0.2 : 0);
+  var k = 1 - Math.exp(-rate * dt);
+  cam.x += (g.x - cam.x) * k;
+  cam.y += (g.y - cam.y) * k;
+  // safety net: never let the player drift near the edge while the camera catches up
+  if (P.alive && !round.over) {
+    var mx = W * 0.36 / cam.zoom, my = H * 0.36 / cam.zoom;
+    cam.x = clamp(cam.x, P.x - mx, P.x + mx);
+    cam.y = clamp(cam.y, P.y - my, P.y + my);
+  }
 }
 function w2s(x, y) { return { x: (x - cam.x) * cam.zoom + W / 2, y: (y - cam.y) * cam.zoom + H / 2 }; }
 function s2w(x, y) { return { x: (x - W / 2) / cam.zoom + cam.x, y: (y - H / 2) / cam.zoom + cam.y }; }
@@ -1548,7 +1610,7 @@ function stepFighter(f, dt) {
     var ra = springArm(f.axeA, f.axeW, f.axeT, dt); f.axeA = ra[0]; f.axeW = ra[1];
   }
   var h = axeHead(f);
-  if (f.prevHead) f.axeSpeed = Math.hypot(h.x - f.prevHead.x, h.y - f.prevHead.y) / dt;
+  if (f.prevHead && dt > 0) f.axeSpeed = Math.hypot(h.x - f.prevHead.x, h.y - f.prevHead.y) / dt;
   f.prevHead = { x: h.x, y: h.y };
   if (!f.armR) f.axeSpeed = 0;
   f.trail.push({ x: h.x, y: h.y, sp: f.axeSpeed });
@@ -2107,6 +2169,7 @@ window.__bile = {
   dismount: function (who) { requestDismount(who === 'A' ? A : P); },
   step: function (dt) { update(dt); },
   draw: function () { draw(); },
+  camStep: function (dt) { updateCam(dt); },
   errors: function () { return { count: errCount, last: errLast }; }
 };
 })();
