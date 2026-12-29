@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile v4.2</title>
+<title>Bile v4.3</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v4.2 -->
+<!-- Bile v4.3 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -38,7 +38,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v4.2 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v4.3 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1115,6 +1115,7 @@ function genMap(s) {
   fixConnectivity();
   map.reach = connGrid();
   placeDiscs();
+  prepareDestructibles();
   buildTerrain();
   if (SHOW_RADAR) buildRadar(); // radar kept but not built while hidden
   placeV4();
@@ -1307,6 +1308,7 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   // obstacles
   for (var k2 = 0; k2 < map.obs.length; k2++) {
     var o = map.obs[k2];
+    if (o.dest) continue; // v4.3: destructibles are drawn in a dynamic layer
     if (offTile(o.x, o.y, obsRadius(o) * 1.2 + 1)) continue;
     if (o.kind === 'wall') {
       t.save(); t.translate(o.x, o.y); t.rotate(o.a);
@@ -1479,7 +1481,7 @@ function startRound(newSeed) {
   var f0 = Math.atan2(s1.y - s0.y, s1.x - s0.x);
   P = makeFighter(s0, f0, false);
   A = makeFighter(s1, f0 + Math.PI, true);
-  parts = []; splashes = []; rings = []; pendingBash = 0; lastShieldTap = -9;
+  parts = []; splashes = []; rings = []; chips = []; pendingBash = 0; lastShieldTap = -9;
   round = { over: false, text: '', t: 0, winner: null };
   simTime = 0;
   snapCam();
@@ -1568,7 +1570,7 @@ function stickVec(st) {
 
 function doBash(f) {
   if (f.bashCd > 0 || !f.armL || f.falling || !f.alive) return;
-  f.bashT = 0.22; f.bashCd = 0.5;
+  f.bashT = 0.22; f.bashCd = 0.5; f.bashObsDone = false;
   var b = f.disc || f;
   b.vx += Math.cos(f.face) * 7; b.vy += Math.sin(f.face) * 7;
 }
@@ -2134,6 +2136,7 @@ function aiThink(f, o, dt) {
     else f.axeT = toO + ai.side * 0.9;
     f.shT = f.face - 0.8;
   } else { f.shT = f.face - 0.8; }
+  if (aiChopUpdate(f, goal, dt)) { /* chopping a wall or tree: movement and axe set above */ }
   if (f.bashReq) { doBash(f); f.bashHit = false; f.bashReq = false; }
 }
 
@@ -2294,6 +2297,8 @@ function update(dt) {
     stepFighter(P, dt);
     stepFighter(A, dt);
 
+    chopCheck(P); chopCheck(A);
+    bashChop(P); bashChop(A);
     if (!P.shieldMode) hitTarget(P, A);
     if (!A.shieldMode) hitTarget(A, P);
     bashTarget(P, A);
@@ -2332,12 +2337,311 @@ function update(dt) {
     s.life -= dt;
     if (s.life <= 0) splashes.splice(j, 1);
   }
+  updateChips(dt);
   for (var ri = rings.length - 1; ri >= 0; ri--) { rings[ri].t += dt; if (rings[ri].t > 1.2) rings.splice(ri, 1); }
   updateCam(dt);
   updatePortalSeen();
   for (var mi = msgs.length - 1; mi >= 0; mi--) { msgs[mi].t += dt; if (msgs[mi].t > msgs[mi].dur) msgs.splice(mi, 1); }
 }
 
+
+
+// ---------- v4.3: destructible castle walls and trees ----------
+// Castle walls and trees can be chopped. Boulders/stone fills are tough (3x wall HP).
+// Cavern rock, dunes and the coast are indestructible.
+var SEG_LEN = 4.4;          // castle walls are split into doorway-sized segments
+var HP_WALL = 170, HP_TREE = 95, HP_ROCK = 420;
+var CHOP_MIN = 5.5;
+var CHOP_REARM = 2.2;         // axe-head speed below this does nothing to scenery
+var CHOP_K = 2.6;           // damage = (speed - CHOP_MIN) * CHOP_K
+var chips = [], rubble = [];
+var chopStats = { wallHits: 0, treeHits: 0, rockHits: 0, wallsBroken: 0, treesBroken: 0, rocksBroken: 0, aiChops: 0, maxBreakMs: 0 };
+
+function isDestructible(o) { return !!o.dest && !o.broken; }
+
+function prepareDestructibles() {
+  var out = [];
+  for (var i = 0; i < map.obs.length; i++) {
+    var o = map.obs[i];
+    if (o.kind === 'wall' && o.castle && !o.fill && !o.dune) {
+      var len = o.hw * 2;
+      var n = len > SEG_LEN * 1.3 ? Math.round(len / SEG_LEN) : 1;
+      var piece = len / n, ca = Math.cos(o.a), sa = Math.sin(o.a);
+      for (var k = 0; k < n; k++) {
+        var lc = -o.hw + piece * (k + 0.5);
+        var s = { kind: 'wall', x: o.x + lc * ca, y: o.y + lc * sa, hw: piece / 2, hh: o.hh, a: o.a, cav: true, castle: true, dest: 'wall' };
+        s.hp = s.maxHp = HP_WALL; s.seed = (i * 31 + k * 7) % 97;
+        out.push(s);
+      }
+    } else {
+      if (o.kind === 'tree') { o.dest = 'tree'; o.hp = o.maxHp = HP_TREE; }
+      else if (o.kind === 'rock' || o.fill) { o.dest = 'rock'; o.hp = o.maxHp = HP_ROCK; }
+      o.seed = (i * 13) % 89;
+      out.push(o);
+    }
+  }
+  map.obs = out;
+  buildObsHash();
+  chips = []; rubble = [];
+}
+
+// closest point on obstacle to (px,py); returns distance and point
+function obsClosest(o, px, py) {
+  if (o.kind === 'wall') {
+    var dx = px - o.x, dy = py - o.y, ca = Math.cos(o.a), sa = Math.sin(o.a);
+    var lx = dx * ca + dy * sa, ly = -dx * sa + dy * ca;
+    var qx = clamp(lx, -o.hw, o.hw), qy = clamp(ly, -o.hh, o.hh);
+    var ex = lx - qx, ey = ly - qy, d = Math.hypot(ex, ey);
+    if (d < 1e-6) return { d: -Math.min(o.hw - Math.abs(lx), o.hh - Math.abs(ly)), x: px, y: py };
+    var nlx = qx, nly = qy;
+    return { d: d, x: o.x + nlx * ca - nly * sa, y: o.y + nlx * sa + nly * ca };
+  }
+  var ddx = px - o.x, ddy = py - o.y, dd = Math.hypot(ddx, ddy) || 1e-6;
+  return { d: dd - o.r, x: o.x + ddx / dd * o.r, y: o.y + ddy / dd * o.r };
+}
+
+function chipBurst(x, y, n, col, fx, fy, spd) {
+  for (var i = 0; i < n; i++) {
+    var a = Math.atan2(fy, fx) + Math.PI + (Math.random() - 0.5) * 2.2, sp = spd * (0.4 + Math.random());
+    if (chips.length > 90) chips.shift();
+    chips.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: 0.08 + Math.random() * 0.14, life: 0.45 + Math.random() * 0.4, max: 0.85, col: col, a: Math.random() * 6, w: (Math.random() - 0.5) * 14, sq: Math.random() < 0.5 });
+  }
+}
+
+function damageObs(o, dmg, hx, hy, fx, fy, byAI) {
+  if (!isDestructible(o) || dmg <= 0) return 0;
+  o.hp -= dmg;
+  if (o.dest === 'wall') chopStats.wallHits++; else if (o.dest === 'tree') chopStats.treeHits++; else chopStats.rockHits++;
+  if (byAI) chopStats.aiChops++;
+  var col = o.dest === 'tree' ? '#6b4a2a' : o.dest === 'wall' ? '#b5afa4' : '#8a847a';
+  chipBurst(hx, hy, dmg > 18 ? 6 : 3, col, fx, fy, 3 + dmg * 0.08);
+  if (o.dest === 'tree') SND.woodChop(dmg); else SND.stoneHit(dmg, o.dest === 'rock');
+  if (o.hp <= 0) breakObs(o, fx, fy);
+  return dmg;
+}
+
+function breakObs(o, fx, fy) {
+  var t0 = performance.now();
+  o.broken = true; o.hp = 0;
+  removeObs(o);
+  buildObsHash();
+  pathCache = null; // walkability re-evaluated lazily per cell on the next search
+  // flat rubble decal (walkable)
+  var rb = { kind: o.kind, dest: o.dest, x: o.x, y: o.y, hw: o.hw, hh: o.hh, a: o.a || 0, r: o.r, bits: [] };
+  var nb = o.kind === 'wall' ? 9 : 7;
+  for (var i = 0; i < nb; i++) {
+    var bx, by;
+    if (o.kind === 'wall') { var lx = (Math.random() * 2 - 1) * o.hw * 1.15, ly = (Math.random() * 2 - 1) * (o.hh + 0.7); bx = o.x + lx * Math.cos(o.a) - ly * Math.sin(o.a); by = o.y + lx * Math.sin(o.a) + ly * Math.cos(o.a); }
+    else { var an = Math.random() * 6.28, rr2 = Math.random() * o.r * 1.25; bx = o.x + Math.cos(an) * rr2; by = o.y + Math.sin(an) * rr2; }
+    rb.bits.push({ x: bx, y: by, r: 0.14 + Math.random() * 0.26, a: Math.random() * 3 });
+  }
+  rubble.push(rb);
+  var col = o.dest === 'tree' ? '#3d5a2c' : '#9a948a';
+  chipBurst(o.x, o.y, 16, col, -(fx || 1), -(fy || 0), 5);
+  chipBurst(o.x, o.y, 8, o.dest === 'tree' ? '#6b4a2a' : '#5d564b', fx || 0, fy || 0, 4);
+  if (o.dest === 'tree') chopStats.treesBroken++; else if (o.dest === 'wall') chopStats.wallsBroken++; else chopStats.rocksBroken++;
+  SND.crumble(o.dest);
+  chopStats.maxBreakMs = Math.max(chopStats.maxBreakMs, performance.now() - t0);
+}
+
+// axe vs scenery, called every step for both fighters
+function chopCheck(f) {
+  if (!f.alive || f.falling || !f.armR || f.shieldMode) { f.chopOn = null; return; }
+  var h = axeHead(f);
+  var list = nearObs(h.x, h.y), best = null, bc = null;
+  for (var i = 0; i < list.length; i++) {
+    var o = list[i];
+    var c = obsClosest(o, h.x, h.y);
+    if (c.d < h.r + 0.08 && (!bc || c.d < bc.d)) { best = o; bc = c; }
+  }
+  if (!best) { f.chopOn = null; return; }
+  // a new stroke starts when the head slows down (swing reversal) or leaves the obstacle,
+  // so repeated swings while pressed against a wall each count once
+  if (f.chopOn !== best) { f.chopOn = best; f.chopDone = false; }
+  if (f.axeSpeed < CHOP_REARM && simTime - (f.chopLast || -9) > 0.26) { f.chopDone = false; f.chopSp = 0; }
+  if (!isDestructible(best)) return;
+  var sp = f.axeSpeed;
+  if (sp < CHOP_MIN) return;
+  // damage follows the fastest moment of this stroke: a slow graze that speeds up still counts as the hard hit
+  if (f.chopDone && sp <= (f.chopSp || 0) + 0.3) return;
+  var dmg = (sp - CHOP_MIN) * CHOP_K - (f.chopDone ? ((f.chopSp || CHOP_MIN) - CHOP_MIN) * CHOP_K : 0);
+  if (!f.chopDone) f.chopLast = simTime;
+  f.chopDone = true; f.chopSp = sp;
+  if (best.dest === 'tree') dmg *= 1.0;
+  var fx = h.x - f.x, fy = h.y - f.y, fl = Math.hypot(fx, fy) || 1;
+  damageObs(best, dmg, bc.x, bc.y, fx / fl, fy / fl, f.isAI);
+  f.axeW *= -0.2;
+}
+
+// shield bash does little to scenery
+function bashChop(f) {
+  if (f.bashT <= 0 || !f.armL || f.bashObsDone) return;
+  var s = shieldPos(f), list = nearObs(s.x, s.y);
+  for (var i = 0; i < list.length; i++) {
+    var o = list[i]; if (!isDestructible(o)) continue;
+    var c = obsClosest(o, s.x, s.y);
+    if (c.d < s.r + 0.1) {
+      f.bashObsDone = true;
+      var fx = o.x - f.x, fy = o.y - f.y, fl = Math.hypot(fx, fy) || 1;
+      damageObs(o, 5, c.x, c.y, fx / fl, fy / fl, f.isAI);
+      return;
+    }
+  }
+}
+
+function updateChips(dt) {
+  for (var i = chips.length - 1; i >= 0; i--) {
+    var c = chips[i];
+    c.x += c.vx * dt; c.y += c.vy * dt; c.a += c.w * dt;
+    var fr = Math.exp(-3 * dt); c.vx *= fr; c.vy *= fr;
+    c.life -= dt;
+    if (c.life <= 0) chips.splice(i, 1);
+  }
+}
+
+function drawRubbleAndDestructibles() {
+  var z = cam.zoom;
+  // rubble decals
+  for (var i = 0; i < rubble.length; i++) {
+    var rb = rubble[i], R = rb.kind === 'wall' ? Math.hypot(rb.hw, rb.hh) : rb.r;
+    if (!inView(rb.x, rb.y, R + 1)) continue;
+    if (rb.kind === 'wall') {
+      ctx.save(); ctx.translate(rb.x, rb.y); ctx.rotate(rb.a);
+      ctx.fillStyle = rb.dest === 'wall' ? 'rgba(120,114,104,0.35)' : 'rgba(90,84,74,0.35)';
+      ctx.fillRect(-rb.hw, -rb.hh - 0.3, rb.hw * 2, rb.hh * 2 + 0.6);
+      ctx.restore();
+    } else if (rb.dest === 'tree') {
+      ctx.beginPath(); ctx.arc(rb.x, rb.y, rb.r * 0.32, 0, 6.2832); ctx.fillStyle = '#6b4f33'; ctx.fill();
+      ctx.beginPath(); ctx.arc(rb.x, rb.y, rb.r * 0.18, 0, 6.2832); ctx.fillStyle = '#a98a5e'; ctx.fill();
+    }
+    for (var b = 0; b < rb.bits.length; b++) {
+      var q = rb.bits[b];
+      ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(q.a);
+      ctx.fillStyle = rb.dest === 'tree' ? (b % 2 ? '#34502a' : '#5a4028') : rb.dest === 'wall' ? (b % 2 ? '#8d8880' : '#6e6962') : '#6b655c';
+      ctx.fillRect(-q.r, -q.r * 0.7, q.r * 2, q.r * 1.4);
+      ctx.restore();
+    }
+  }
+  // destructible units (drawn dynamically so damage shows without rebaking tiles)
+  for (var k = 0; k < map.obs.length; k++) {
+    var o = map.obs[k];
+    if (!o.dest) continue;
+    var Ro = obsRadius(o);
+    if (!inView(o.x, o.y, Ro * 1.3 + 1)) continue;
+    var dmg = clamp(1 - o.hp / o.maxHp, 0, 1);
+    if (o.kind === 'wall') {
+      ctx.save(); ctx.translate(o.x, o.y); ctx.rotate(o.a);
+      ctx.fillStyle = o.fill ? '#5d564b' : '#8d8880'; ctx.strokeStyle = '#221e1a'; ctx.lineWidth = 2 / z;
+      ctx.fillRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2); ctx.strokeRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2);
+      if (o.castle) { ctx.strokeStyle = 'rgba(40,38,36,0.45)'; ctx.lineWidth = 1 / z; for (var bs = -o.hw + 1.2; bs < o.hw; bs += 1.2) { ctx.beginPath(); ctx.moveTo(bs, -o.hh); ctx.lineTo(bs, o.hh); ctx.stroke(); } }
+      // segment seams: show where one doorway-sized unit ends
+      if (o.castle) { ctx.strokeStyle = 'rgba(20,18,16,0.7)'; ctx.lineWidth = 1.5 / z; ctx.beginPath(); ctx.moveTo(-o.hw, -o.hh); ctx.lineTo(-o.hw, o.hh); ctx.moveTo(o.hw, -o.hh); ctx.lineTo(o.hw, o.hh); ctx.stroke(); }
+      if (dmg > 0) {
+        ctx.fillStyle = 'rgba(10,8,6,' + (0.45 * dmg).toFixed(3) + ')'; ctx.fillRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2);
+        var nc = Math.ceil(dmg * 5);
+        ctx.strokeStyle = 'rgba(15,12,10,0.85)'; ctx.lineWidth = (1 + dmg * 1.5) / z;
+        ctx.beginPath();
+        for (var c = 0; c < nc; c++) {
+          var sx = -o.hw + (o.hw * 2) * ((c + 0.5 + (o.seed % 3) * 0.1) / nc);
+          ctx.moveTo(sx, -o.hh);
+          ctx.lineTo(sx + o.hh * 0.5 * (c % 2 ? 1 : -1), 0);
+          ctx.lineTo(sx - o.hh * 0.3, o.hh);
+          if (dmg > 0.5) { ctx.moveTo(sx, 0); ctx.lineTo(sx + o.hw * 0.35, o.hh * 0.2); }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (o.kind === 'tree') {
+      ctx.beginPath(); ctx.arc(o.x + 0.2, o.y + 0.25, o.r * 1.15, 0, 6.2832); ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 1.15, 0, 6.2832); ctx.fillStyle = '#24401f'; ctx.fill();
+      ctx.beginPath(); ctx.arc(o.x - o.r * 0.2, o.y - o.r * 0.2, o.r * 0.75, 0, 6.2832); ctx.fillStyle = '#345a2a'; ctx.fill();
+      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 0.22, 0, 6.2832); ctx.fillStyle = '#4a3522'; ctx.fill();
+      if (dmg > 0) {
+        ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 1.15, 0, 6.2832); ctx.fillStyle = 'rgba(20,12,4,' + (0.5 * dmg).toFixed(3) + ')'; ctx.fill();
+        // notches cut into the trunk
+        ctx.fillStyle = '#c9a46a';
+        ctx.beginPath(); ctx.arc(o.x, o.y, o.r * (0.08 + 0.16 * dmg), 0, 6.2832); ctx.fill();
+        ctx.strokeStyle = 'rgba(10,8,4,0.8)'; ctx.lineWidth = (1 + dmg) / z;
+        ctx.beginPath();
+        var nc2 = Math.ceil(dmg * 4);
+        for (var c2 = 0; c2 < nc2; c2++) { var aa = o.seed + c2 * 1.7; ctx.moveTo(o.x + Math.cos(aa) * o.r * 0.25, o.y + Math.sin(aa) * o.r * 0.25); ctx.lineTo(o.x + Math.cos(aa + 0.3) * o.r * 1.05, o.y + Math.sin(aa + 0.3) * o.r * 1.05); }
+        ctx.stroke();
+      }
+    } else {
+      ctx.beginPath(); ctx.arc(o.x + 0.15, o.y + 0.2, o.r, 0, 6.2832); ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, 6.2832); ctx.fillStyle = o.fill ? '#5d564b' : '#6b655c'; ctx.fill(); ctx.strokeStyle = '#34302a'; ctx.lineWidth = 2 / z; ctx.stroke();
+      if (!o.fill && o.r > 1.6) { ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 0.6, 0, 6.2832); ctx.strokeStyle = '#5a554c'; ctx.stroke(); }
+      if (dmg > 0) {
+        ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, 6.2832); ctx.fillStyle = 'rgba(10,8,6,' + (0.45 * dmg).toFixed(3) + ')'; ctx.fill();
+        ctx.strokeStyle = 'rgba(15,12,10,0.85)'; ctx.lineWidth = (1 + dmg) / z; ctx.beginPath();
+        var nc3 = Math.ceil(dmg * 4);
+        for (var c3 = 0; c3 < nc3; c3++) { var ab = o.seed + c3 * 1.9; ctx.moveTo(o.x, o.y); ctx.lineTo(o.x + Math.cos(ab) * o.r * 0.95, o.y + Math.sin(ab) * o.r * 0.95); }
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+function drawChips() {
+  for (var i = 0; i < chips.length; i++) {
+    var c = chips[i];
+    ctx.globalAlpha = clamp(c.life / c.max * 1.6, 0, 1);
+    ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.a);
+    ctx.fillStyle = c.col;
+    if (c.sq) ctx.fillRect(-c.r, -c.r * 0.7, c.r * 2, c.r * 1.4); else { ctx.beginPath(); ctx.arc(0, 0, c.r, 0, 6.2832); ctx.fill(); }
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// AI: find a destructible roughly between the AI and its goal, within reach
+function aiBlockerToward(f, goal) {
+  var dx = goal.x - f.x, dy = goal.y - f.y, dl = Math.hypot(dx, dy) || 1;
+  dx /= dl; dy /= dl;
+  var best = null, bs = -1e9;
+  for (var i = 0; i < map.obs.length; i++) {
+    var o = map.obs[i];
+    if (!isDestructible(o)) continue;
+    var c = obsClosest(o, f.x, f.y);
+    var reach = 3.3;
+    if (c.d > reach) continue;
+    var ox = o.x - f.x, oy = o.y - f.y, ol = Math.hypot(ox, oy) || 1;
+    var align = (ox * dx + oy * dy) / ol;
+    if (align < 0.35) continue;
+    var score = align * 2 - c.d * 0.3 - (o.dest === 'rock' ? 1.5 : 0);
+    if (score > bs) { bs = score; best = o; }
+  }
+  return best;
+}
+
+function aiChopUpdate(f, goal, dt) {
+  var ai = f.ai;
+  if (!f.armR || f.disc || f.stunT > 0) { ai.chopT = 0; ai.chop = null; return false; }
+  // progress tracking toward the current goal
+  var gd = Math.hypot(goal.x - f.x, goal.y - f.y);
+  if (ai.progGoal !== goal || ai.bestG === undefined || gd < ai.bestG - 0.8) { ai.bestG = gd; ai.progT = 0; ai.progGoal = goal; }
+  else ai.progT = (ai.progT || 0) + dt;
+  if (ai.chop && (!isDestructible(ai.chop) || Math.hypot(ai.chop.x - f.x, ai.chop.y - f.y) > obsRadius(ai.chop) + 4.5)) { ai.chop = null; ai.progT = 0; ai.bestG = gd; }
+  if (!ai.chop && gd > 3 && (ai.progT > 1.5 || (!ai.path && gd > 5.5 && ai.progT > 0.9))) {
+    ai.chopScan = (ai.chopScan || 0) - dt;
+    if (ai.chopScan <= 0) { ai.chopScan = 0.4; ai.chop = aiBlockerToward(f, goal); }
+  }
+  if (!ai.chop) return false;
+  var o = ai.chop, c = obsClosest(o, f.x, f.y);
+  var toB = Math.atan2(o.y - f.y, o.x - f.x);
+  if (o.kind === 'wall') toB = Math.atan2(c.y - f.y, c.x - f.x);
+  // approach until within axe reach
+  var want = c.d > 1.75 ? 0.7 : 0;
+  ai.mvx = Math.cos(toB) * want; ai.mvy = Math.sin(toB) * want;
+  f.mv = { x: ai.mvx, y: ai.mvy, m: want };
+  ai.chopPh = (ai.chopPh || 0) + dt;
+  var cyc = ai.chopPh % 0.62;
+  f.shieldMode = false;
+  if (cyc < 0.26) f.axeT = toB + 1.6; else f.axeT = toB - 1.3;
+  f.shT = f.face - 0.8;
+  f.face = lerpAng(f.face, toB, 0.2);
+  return true;
+}
 
 // ---------- drawing ----------
 function circle(x, y, r, fill, stroke, lw) {
@@ -2506,6 +2810,8 @@ function drawWorld() {
     ctx.imageSmoothingEnabled = true;
     try { drawTerrain(T); } catch (e) { reportError('terrain', e); }
   }
+  // v4.3: rubble and destructible walls/trees/rocks
+  drawRubbleAndDestructibles();
   // lava glow pulse
   for (var i = 0; i < map.pits.length; i++) {
     var p = map.pits[i];
@@ -2542,6 +2848,7 @@ function drawWorld() {
     ctx.restore();
   }
 
+  drawChips();
   drawTrail(P); drawTrail(A);
   drawFighter(A);
   drawFighter(P);
@@ -2693,7 +3000,7 @@ function drawHud() {
   // seed small bottom-left
   ctx.globalAlpha = 0.6;
   ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
-  ctx.textAlign = 'center'; ctx.fillText('Bile v4.2 · seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
+  ctx.textAlign = 'center'; ctx.fillText('Bile v4.3 · seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
   ctx.globalAlpha = 1;
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
@@ -2863,6 +3170,31 @@ var SND = {
     if (!sfxReady()) return; sfxCount('win');
     [392, 523, 659, 784].forEach(function (f, i) { tone({ f0: f, dur: 0.22, vol: 0.22, wave: 'square', lp: 2500, delay: i * 0.11 }); });
   },
+  stoneHit: function (dmg, tough) {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('stoneHit');
+    var k = clamp(dmg / 30, 0.2, 1);
+    tone({ f0: tough ? 120 : 170, f1: 60, dur: 0.1 + 0.05 * k, vol: 0.35 + 0.35 * k, wave: 'triangle' });
+    nBurst({ f0: 1800, f1: 600, dur: 0.06 + 0.05 * k, vol: 0.25 + 0.3 * k, q: 0.7 });
+    if (k > 0.5) nBurst({ f0: 3200, f1: 1400, dur: 0.12, vol: 0.18, q: 1.2, delay: 0.02 });
+  },
+  woodChop: function (dmg) {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('woodChop');
+    var k = clamp(dmg / 30, 0.2, 1);
+    tone({ f0: 320, f1: 110, dur: 0.12, vol: 0.35 + 0.35 * k, wave: 'square', lp: 1400 });
+    nBurst({ f0: 1400, f1: 400, dur: 0.09, vol: 0.3 + 0.3 * k, type: 'lowpass' });
+  },
+  crumble: function (dest) {
+    if (!sfxReady()) return; sfxCount('crumble');
+    if (dest === 'tree') {
+      tone({ f0: 180, f1: 50, dur: 0.5, vol: 0.6, wave: 'sawtooth', lp: 700 });
+      nBurst({ f0: 900, f1: 150, dur: 0.6, vol: 0.5, type: 'lowpass' });
+      nBurst({ f0: 2200, f1: 500, dur: 0.25, vol: 0.3, delay: 0.05 });
+    } else {
+      tone({ f0: 110, f1: 35, dur: 0.6, vol: 0.7, wave: 'triangle' });
+      nBurst({ f0: 1200, f1: 120, dur: 0.7, vol: 0.6, type: 'lowpass' });
+      for (var i = 0; i < 4; i++) nBurst({ f0: 2000 + i * 300, f1: 700, dur: 0.08, vol: 0.25, delay: 0.08 + i * 0.09 });
+    }
+  },
   lose: function () {
     if (!sfxReady()) return; sfxCount('lose');
     [330, 294, 247, 165].forEach(function (f, i) { tone({ f0: f, f1: f * 0.97, dur: 0.28, vol: 0.22, wave: 'sawtooth', lp: 1200, delay: i * 0.16 }); });
@@ -2986,7 +3318,12 @@ window.__bile = {
   errors: function () { return { count: errCount, last: errLast }; },
   audit: function () { return auditMap(); },
   sfx: function () { return { state: SFX.ctx ? SFX.ctx.state : null, muted: SFX.muted, played: SFX.played, voices: SFX.voices, hum: SFX.humGain ? SFX.humGain.gain.value : 0, humSpeed: SFX.humSpeed || 0 }; },
-  snd: function (n, a) { sfxUnlock(); SND[n](a); }
+  snd: function (n, a) { sfxUnlock(); SND[n](a); },
+  chopStats: function () { return chopStats; },
+  rubble: function () { return rubble; },
+  chips: function () { return chips; },
+  damage: function (o, dmg) { return damageObs(o, dmg, o.x, o.y, 1, 0, false); },
+  findPath: function (a, b) { return findPath(a, b); }
 };
 })();
 </script>
