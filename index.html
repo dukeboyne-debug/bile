@@ -4,23 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile v4.1</title>
+<title>Bile v4.2</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v4.1 -->
+<!-- Bile v4.2 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
   .btn { position:fixed; top:calc(8px + env(safe-area-inset-top, 0px)); z-index:5; font:bold 14px sans-serif; padding:8px 12px; background:#3a2e24; color:#e8dcc0; border:2px solid #8a7455; border-radius:6px; touch-action:none; }
   #reset { right:10px; }
   #newmap { right:96px; }
+  #mute { right:196px; padding:8px 10px; font-size:16px; }
   canvas { background:#123040; }
   #err { position:fixed; left:8px; right:8px; top:calc(110px + env(safe-area-inset-top, 0px)); z-index:9; display:none; font:11px/1.35 monospace; color:#ffd0c0; background:rgba(60,10,10,0.88); padding:5px 7px; border-radius:4px; white-space:pre-wrap; word-break:break-word; pointer-events:none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<button class="btn" id="mute" aria-label="mute sound">&#128266;</button>
 <button class="btn" id="newmap">NEW MAP</button>
 <button class="btn" id="reset">RESET</button>
 <div id="err"></div>
@@ -36,7 +38,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v4.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v4.2 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -369,7 +371,7 @@ function buildCavern(RTK, castle) {
     if (g.reg[id] === RTK && g.sd[id] > 2.5) { var x = g.x0 + ix * g.cell, y = g.y0 + iy * g.cell; minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y); cnt++; }
   }
   if (cnt < 60) return false;
-  var P = castle ? 6.4 : 4.6, T = castle ? 0.5 : 0.6; // pitch, wall half-thickness; corridor ~3.4 wide, castle rooms ~5.4
+  var P = castle ? 6.4 : 5.4, T = castle ? 0.5 : 0.55; // v4.2 cavern corridor ~4.3 wide // pitch, wall half-thickness; corridor ~3.4 wide, castle rooms ~5.4
   var nx = Math.floor((maxx - minx) / P), ny = Math.floor((maxy - miny) / P);
   if (nx < 2 || ny < 2) return false;
   var inC = [];
@@ -444,6 +446,573 @@ function buildCavern(RTK, castle) {
   return true;
 }
 
+
+// ---------- v4.2: clearance + connectivity rules ----------
+var FW = 2.0;                 // fighter width (body diameter; 1 unit = body radius)
+var FIGHT_R = 0.85;           // fighter collision radius
+var MIN_GAP = 1.5 * FW;       // gaps narrower than this are closed or widened
+function audGrid() {
+  var cell = 0.5;
+  var x0 = -map.bx - 1, y0 = -map.by - 1;
+  var nx = Math.ceil((map.bx * 2 + 2) / cell) + 1, ny = Math.ceil((map.by * 2 + 2) / cell) + 1;
+  return { cell: cell, x0: x0, y0: y0, nx: nx, ny: ny };
+}
+// squared euclidean distance transform (Felzenszwalb), in cells^2
+function edt(f, nx, ny) {
+  var n = Math.max(nx, ny), v = new Int32Array(n), z = new Float64Array(n + 1);
+  var out = new Float64Array(nx * ny), tmp = new Float64Array(nx * ny);
+  function dt1(src, dst, len, stride, off) {
+    var k = 0; v[0] = 0; z[0] = -1e20; z[1] = 1e20;
+    for (var q = 1; q < len; q++) {
+      var s;
+      for (;;) {
+        var p = v[k];
+        s = ((src[off + q * stride] + q * q) - (src[off + p * stride] + p * p)) / (2 * q - 2 * p);
+        if (s <= z[k]) { k--; } else break;
+      }
+      k++; v[k] = q; z[k] = s; z[k + 1] = 1e20;
+    }
+    k = 0;
+    for (var q2 = 0; q2 < len; q2++) {
+      while (z[k + 1] < q2) k++;
+      var p2 = v[k];
+      dst[off + q2 * stride] = (q2 - p2) * (q2 - p2) + src[off + p2 * stride];
+    }
+  }
+  for (var x = 0; x < nx; x++) dt1(f, tmp, ny, nx, x);
+  for (var y = 0; y < ny; y++) dt1(tmp, out, nx, 1, y * nx);
+  return out;
+}
+// gap between two obstacles' surfaces (negative if overlapping)
+function obsGap(a, b) {
+  var ra = obsRadius(a), rb = obsRadius(b);
+  if (Math.hypot(a.x - b.x, a.y - b.y) > ra + rb + MIN_GAP + 0.5) return 1e9;
+  // sample: distance between shapes via support sampling
+  if (a.kind !== 'wall' && b.kind !== 'wall') return Math.hypot(a.x - b.x, a.y - b.y) - a.r - b.r;
+  return shapeDist(a, b);
+}
+function shapePts(o) {
+  var pts = [];
+  if (o.kind !== 'wall') {
+    for (var i = 0; i < 14; i++) { var t = i / 14 * Math.PI * 2; pts.push({ x: o.x + Math.cos(t) * o.r, y: o.y + Math.sin(t) * o.r }); }
+    return pts;
+  }
+  var ca = Math.cos(o.a), sa = Math.sin(o.a);
+  var hw = o.hw, hh = o.hh;
+  var nx = Math.max(1, Math.ceil(hw * 2 / 0.4)), ny = Math.max(1, Math.ceil(hh * 2 / 0.4));
+  for (var i2 = 0; i2 <= nx; i2++) {
+    var lx = -hw + hw * 2 * i2 / nx;
+    pts.push({ x: o.x + lx * ca - hh * sa, y: o.y + lx * sa + hh * ca });
+    pts.push({ x: o.x + lx * ca + hh * sa, y: o.y + lx * sa - hh * ca });
+  }
+  for (var j2 = 1; j2 < ny; j2++) {
+    var ly = -hh + hh * 2 * j2 / ny;
+    pts.push({ x: o.x + hw * ca - ly * sa, y: o.y + hw * sa + ly * ca });
+    pts.push({ x: o.x - hw * ca - ly * sa, y: o.y - hw * sa + ly * ca });
+  }
+  return pts;
+}
+function insideObs(o, px, py) {
+  if (o.kind !== 'wall') return Math.hypot(px - o.x, py - o.y) < o.r;
+  var dx = px - o.x, dy = py - o.y;
+  var lx = dx * Math.cos(o.a) + dy * Math.sin(o.a), ly = -dx * Math.sin(o.a) + dy * Math.cos(o.a);
+  return Math.abs(lx) < o.hw && Math.abs(ly) < o.hh;
+}
+function distToObs(o, px, py) {
+  if (o.kind !== 'wall') return Math.max(0, Math.hypot(px - o.x, py - o.y) - o.r);
+  var dx = px - o.x, dy = py - o.y;
+  var lx = dx * Math.cos(o.a) + dy * Math.sin(o.a), ly = -dx * Math.sin(o.a) + dy * Math.cos(o.a);
+  return Math.hypot(Math.max(Math.abs(lx) - o.hw, 0), Math.max(Math.abs(ly) - o.hh, 0));
+}
+function shapeDist(a, b) {
+  if (insideObs(a, b.x, b.y) || insideObs(b, a.x, a.y)) return -1;
+  var best = 1e9, pa = shapePts(a), pb = shapePts(b);
+  for (var i = 0; i < pa.length; i++) best = Math.min(best, distToObs(b, pa[i].x, pa[i].y));
+  for (var j = 0; j < pb.length; j++) best = Math.min(best, distToObs(a, pb[j].x, pb[j].y));
+  // overlap check: boundary points inside
+  for (var k = 0; k < pa.length; k++) if (insideObs(b, pa[k].x, pa[k].y)) return -1;
+  return best;
+}
+function movable(o) { return !o.cav && o.kind !== 'wall' || o.dune; }
+function nearSpawnPt(x, y, R) {
+  for (var i = 0; i < map.spawns.length; i++) if (map.spawns[i] && Math.hypot(x - map.spawns[i].x, y - map.spawns[i].y) < R) return true;
+  return false;
+}
+// widen: push movable obstacles apart so gaps reach MIN_GAP; returns unresolved narrow pairs
+function widenGaps() {
+  var moved = 0;
+  for (var iter = 0; iter < 6; iter++) {
+    buildObsHash();
+    var any = false;
+    var obs = map.obs;
+    for (var i = 0; i < obs.length; i++) {
+      var a = obs[i];
+      if (!movable(a)) continue;
+      var list = nearObs(a.x, a.y);
+      // neighbours within hash radius may miss; scan nearby hash cells wider
+      var cand = [];
+      var R = obsRadius(a) + MIN_GAP + 6;
+      for (var hx = Math.floor((a.x - R) / HG); hx <= Math.floor((a.x + R) / HG); hx++) for (var hy = Math.floor((a.y - R) / HG); hy <= Math.floor((a.y + R) / HG); hy++) {
+        var l = obsHash[hkey(hx, hy)] || EMPTY;
+        for (var q = 0; q < l.length; q++) if (cand.indexOf(l[q]) < 0 && l[q] !== a) cand.push(l[q]);
+      }
+      for (var c = 0; c < cand.length; c++) {
+        var b = cand[c];
+        if (movable(b) && obs.indexOf(b) < i) continue; // pair handled once
+        var gp = obsGap(a, b);
+        if (gp <= 0.02 || gp >= MIN_GAP) continue;
+        var dx = a.x - b.x, dy = a.y - b.y, d = Math.hypot(dx, dy) || 1;
+        var need = MIN_GAP - gp + 0.1;
+        var share = movable(b) ? 0.5 : 1;
+        var nx = a.x + dx / d * need * share, ny = a.y + dy / d * need * share;
+        if (coastSD(nx, ny) > a.r + 0.8 && !nearSpawnPt(nx, ny, a.r + 3.5) && !inPit(nx, ny, a.r + 0.6) && !inLava(nx, ny, a.r + 0.6)) { a.x = nx; a.y = ny; moved++; any = true; }
+        if (movable(b)) {
+          var bx = b.x - dx / d * need * share, by = b.y - dy / d * need * share;
+          if (coastSD(bx, by) > b.r + 0.8 && !nearSpawnPt(bx, by, b.r + 3.5) && !inPit(bx, by, b.r + 0.6) && !inLava(bx, by, b.r + 0.6)) { b.x = bx; b.y = by; moved++; any = true; }
+        }
+      }
+      // pits / lava
+      for (var p = 0; p < map.pits.length; p++) {
+        var pit = map.pits[p];
+        if (Math.hypot(a.x - pit.x, a.y - pit.y) > pit.r + a.r + MIN_GAP) continue;
+        var best = 1e9;
+        for (var k = 0; k < pit.pts.length; k++) { var pa = pit.pts[k], pb = pit.pts[(k + 1) % pit.pts.length]; best = Math.min(best, distToSeg(a.x, a.y, pa.x, pa.y, pb.x, pb.y)); }
+        var inside = inPoly(a.x, a.y, pit.pts);
+        var gap = inside ? -1 : best - a.r;
+        if (gap <= 0.02 || gap >= MIN_GAP) continue;
+        var ddx = a.x - pit.x, ddy = a.y - pit.y, dd = Math.hypot(ddx, ddy) || 1, need2 = MIN_GAP - gap + 0.1;
+        var px2 = a.x + ddx / dd * need2, py2 = a.y + ddy / dd * need2;
+        if (coastSD(px2, py2) > a.r + 0.8 && !nearSpawnPt(px2, py2, a.r + 3.5)) { a.x = px2; a.y = py2; moved++; any = true; }
+      }
+    }
+    if (!any) break;
+  }
+  buildObsHash();
+  return moved;
+}
+// close remaining narrow gaps (mostly fixed walls / pits) with small filler blocks
+function closeRemaining() {
+  var added = 0, obs = map.obs;
+  var pairs = [];
+  for (var i = 0; i < obs.length; i++) {
+    var a = obs[i], cand = [];
+    var R = obsRadius(a) + MIN_GAP + 6;
+    for (var hx = Math.floor((a.x - R) / HG); hx <= Math.floor((a.x + R) / HG); hx++) for (var hy = Math.floor((a.y - R) / HG); hy <= Math.floor((a.y + R) / HG); hy++) {
+      var l = obsHash[hkey(hx, hy)] || EMPTY;
+      for (var q = 0; q < l.length; q++) if (cand.indexOf(l[q]) < 0 && l[q] !== a) cand.push(l[q]);
+    }
+    for (var c = 0; c < cand.length; c++) {
+      var b = cand[c];
+      if (obs.indexOf(b) < i) continue;
+      var gp = obsGap(a, b);
+      if (gp > 0.02 && gp < MIN_GAP - 0.05) pairs.push([a, b]);
+    }
+  }
+  for (var p = 0; p < pairs.length; p++) {
+    var A0 = pairs[p][0], B0 = pairs[p][1];
+    // find closest boundary points
+    var pa = shapePts(A0), pb = shapePts(B0), bd = 1e9, ca = null, cb = null;
+    for (var i2 = 0; i2 < pa.length; i2++) for (var j2 = 0; j2 < pb.length; j2++) {
+      var d = Math.hypot(pa[i2].x - pb[j2].x, pa[i2].y - pb[j2].y);
+      if (d < bd) { bd = d; ca = pa[i2]; cb = pb[j2]; }
+    }
+    if (!ca) continue;
+    var mx = (ca.x + cb.x) / 2, my = (ca.y + cb.y) / 2;
+    if (nearSpawnPt(mx, my, 4) || coastSD(mx, my) < 0.5) continue;
+    var ang = Math.atan2(cb.y - ca.y, cb.x - ca.x);
+    map.obs.push({ kind: 'wall', x: mx, y: my, hw: bd / 2 + 0.35, hh: 0.45, a: ang, fill: true });
+    added++;
+  }
+  // obstacles close to pit edges
+  for (var oi = 0; oi < obs.length; oi++) {
+    var o = obs[oi];
+    for (var pi = 0; pi < map.pits.length; pi++) {
+      var pit = map.pits[pi];
+      if (Math.hypot(o.x - pit.x, o.y - pit.y) > pit.r + obsRadius(o) + MIN_GAP) continue;
+      var bp = null, bdd = 1e9, sp2 = shapePts(o);
+      for (var s = 0; s < sp2.length; s++) {
+        var best = 1e9;
+        for (var k = 0; k < pit.pts.length; k++) best = Math.min(best, distToSeg(sp2[s].x, sp2[s].y, pit.pts[k].x, pit.pts[k].y, pit.pts[(k + 1) % pit.pts.length].x, pit.pts[(k + 1) % pit.pts.length].y));
+        if (best < bdd) { bdd = best; bp = sp2[s]; }
+      }
+      if (!bp || inPoly(bp.x, bp.y, pit.pts) || bdd <= 0.02 || bdd >= MIN_GAP - 0.05) continue;
+      // point on pit boundary nearest bp
+      var qx = pit.x, qy = pit.y, qd = 1e9;
+      for (var k2 = 0; k2 < pit.pts.length; k2++) {
+        var a1 = pit.pts[k2], b1 = pit.pts[(k2 + 1) % pit.pts.length];
+        var ddx = b1.x - a1.x, ddy = b1.y - a1.y, l2 = ddx * ddx + ddy * ddy;
+        var t = l2 > 0 ? clamp(((bp.x - a1.x) * ddx + (bp.y - a1.y) * ddy) / l2, 0, 1) : 0;
+        var cx = a1.x + ddx * t, cy = a1.y + ddy * t, dd2 = Math.hypot(bp.x - cx, bp.y - cy);
+        if (dd2 < qd) { qd = dd2; qx = cx; qy = cy; }
+      }
+      var mx2 = (bp.x + qx) / 2, my2 = (bp.y + qy) / 2;
+      if (nearSpawnPt(mx2, my2, 4)) continue;
+      map.obs.push({ kind: 'wall', x: mx2, y: my2, hw: qd / 2 + 0.3, hh: 0.45, a: Math.atan2(qy - bp.y, qx - bp.x), fill: true });
+      added++;
+    }
+  }
+  buildObsHash();
+  return added;
+}
+function closeSlivers() {
+  // v4.2: resolve narrow gaps by widening (moving obstacles apart); if a gap still
+  // can't be widened, remove the offending loose obstacle (tree/rock/dune) so the
+  // gap opens up instead of leaving a sliver or littering filler blocks.
+  var mv = 0, removed = 0; // widening by moving tended to shove obstacles into new slivers; spacing at placement + removal instead
+  for (var pass = 0; pass < 4; pass++) {
+    buildObsHash();
+    var obs = map.obs, kill = [];
+    for (var i = 0; i < obs.length; i++) {
+      var a = obs[i];
+      if (!movable(a) || kill.indexOf(a) >= 0) continue;
+      var cand = [], R = obsRadius(a) + MIN_GAP + 6, bad = false;
+      for (var hx = Math.floor((a.x - R) / HG); hx <= Math.floor((a.x + R) / HG); hx++) for (var hy = Math.floor((a.y - R) / HG); hy <= Math.floor((a.y + R) / HG); hy++) {
+        var l = obsHash[hkey(hx, hy)] || EMPTY;
+        for (var q = 0; q < l.length; q++) if (cand.indexOf(l[q]) < 0 && l[q] !== a) cand.push(l[q]);
+      }
+      for (var c = 0; c < cand.length; c++) {
+        var b = cand[c];
+        if (kill.indexOf(b) >= 0) continue;
+        var gp = obsGap(a, b);
+        if (gp > 0.02 && gp < MIN_GAP - 0.05) { bad = true; if (!movable(b)) break; }
+      }
+      if (!bad) for (var p = 0; p < map.pits.length; p++) {
+        var pit = map.pits[p];
+        if (Math.hypot(a.x - pit.x, a.y - pit.y) > pit.r + a.r + MIN_GAP) continue;
+        var best = 1e9;
+        for (var k = 0; k < pit.pts.length; k++) best = Math.min(best, distToSeg(a.x, a.y, pit.pts[k].x, pit.pts[k].y, pit.pts[(k + 1) % pit.pts.length].x, pit.pts[(k + 1) % pit.pts.length].y));
+        var gap = inPoly(a.x, a.y, pit.pts) ? -1 : best - a.r;
+        if (gap > 0.02 && gap < MIN_GAP - 0.05) { bad = true; break; }
+      }
+      if (bad) kill.push(a);
+    }
+    if (!kill.length) break;
+    for (var k2 = 0; k2 < kill.length; k2++) removeObs(kill[k2]);
+    removed += kill.length;
+  }
+  buildObsHash();
+  map.widenMoves = mv;
+  return removed;
+}
+
+// connectivity at the fighter's collision radius
+function connGrid() {
+  var cell = 0.6;
+  var x0 = -map.bx - 1, y0 = -map.by - 1;
+  var nx = Math.ceil((map.bx * 2 + 2) / cell) + 1, ny = Math.ceil((map.by * 2 + 2) / cell) + 1;
+  var N = nx * ny, walk = new Uint8Array(N);
+  for (var iy = 0; iy < ny; iy++) for (var ix = 0; ix < nx; ix++) {
+    walk[iy * nx + ix] = walkable(x0 + ix * cell, y0 + iy * cell, FIGHT_R) ? 1 : 0;
+  }
+  var lab = new Int32Array(N).fill(-1);
+  var comps = [], stack = [];
+  for (var s = 0; s < N; s++) {
+    if (!walk[s] || lab[s] >= 0) continue;
+    var id = comps.length, cnt = 0;
+    lab[s] = id; stack.length = 0; stack.push(s);
+    while (stack.length) {
+      var c = stack.pop(); cnt++;
+      var ci = c % nx, cj = (c - ci) / nx;
+      for (var d = 0; d < 8; d++) {
+        var jx = ci + PATH_DX[d], jy = cj + PATH_DY[d];
+        if (jx < 0 || jy < 0 || jx >= nx || jy >= ny) continue;
+        var k = jy * nx + jx;
+        if (!walk[k] || lab[k] >= 0) continue;
+        if (PATH_DX[d] && PATH_DY[d] && (!walk[cj * nx + jx] || !walk[jy * nx + ci])) continue;
+        lab[k] = id; stack.push(k);
+      }
+    }
+    comps.push({ id: id, size: cnt });
+  }
+  var G = { cell: cell, x0: x0, y0: y0, nx: nx, ny: ny, walk: walk, lab: lab, comps: comps };
+  function near(p) {
+    var bx = Math.round((p.x - x0) / cell), by = Math.round((p.y - y0) / cell), best = -1, bd = 1e9;
+    for (var r = 0; r <= 6 && best < 0; r++) for (var dy = -r; dy <= r; dy++) for (var dx = -r; dx <= r; dx++) {
+      var ix = bx + dx, iy = by + dy;
+      if (ix < 0 || iy < 0 || ix >= nx || iy >= ny) continue;
+      var k = iy * nx + ix; if (!walk[k]) continue;
+      var dd = dx * dx + dy * dy; if (dd < bd) { bd = dd; best = k; }
+    }
+    return best;
+  }
+  G.near = near;
+  var k0 = map.spawns[0] ? near(map.spawns[0]) : -1;
+  var k1 = map.spawns[1] ? near(map.spawns[1]) : -1;
+  G.main = k0 >= 0 ? lab[k0] : -1;
+  G.spawnLinked = k1 >= 0 && lab[k1] === G.main;
+  return G;
+}
+function gx(G, k) { var i = k % G.nx; return G.x0 + i * G.cell; }
+function gy(G, k) { var i = k % G.nx; return G.y0 + ((k - i) / G.nx) * G.cell; }
+function removeObs(o) { var i = map.obs.indexOf(o); if (i >= 0) map.obs.splice(i, 1); }
+function inObsPt(o, px, py, margin) {
+  if (o.kind === 'wall') {
+    var dx = px - o.x, dy = py - o.y;
+    var lx = dx * Math.cos(o.a) + dy * Math.sin(o.a), ly = -dx * Math.sin(o.a) + dy * Math.cos(o.a);
+    var qx = Math.max(Math.abs(lx) - o.hw, 0), qy = Math.max(Math.abs(ly) - o.hh, 0);
+    return Math.hypot(qx, qy) < margin;
+  }
+  return Math.hypot(px - o.x, py - o.y) < o.r + margin;
+}
+function carveTo(G, pk, mk) {
+  var px = gx(G, pk), py = gy(G, pk), mx = gx(G, mk), my = gy(G, mk);
+  var L = Math.hypot(mx - px, my - py), n = Math.ceil(L / 0.3), removed = 0;
+  for (var i = 0; i <= n; i++) {
+    var t = n ? i / n : 0, x = px + (mx - px) * t, y = py + (my - py) * t;
+    if (inPit(x, y, FIGHT_R) || inLava(x, y, FIGHT_R) || coastSD(x, y) < FIGHT_R + 0.3) return -1;
+    var list = nearObs(x, y).slice();
+    for (var q = 0; q < list.length; q++) {
+      var o = list[q];
+      if (inObsPt(o, x, y, FIGHT_R + 0.25)) { removeObs(o); removed++; }
+    }
+    if (removed) buildObsHash();
+  }
+  return removed;
+}
+function fillPocket(G, cells) {
+  var set = {}, used = {}, added = 0;
+  for (var i = 0; i < cells.length; i++) set[cells[i]] = 1;
+  for (var c = 0; c < cells.length; c++) {
+    var id = cells[c]; if (used[id]) continue;
+    var ix = id % G.nx, w = 1;
+    while (ix + w < G.nx && set[id + w] && !used[id + w]) w++;
+    for (var x = 0; x < w; x++) used[id + x] = 1;
+    var h = G.cell / 2 + 0.4;
+    var x0 = gx(G, id) - h, x1 = gx(G, id + w - 1) + h, y = gy(G, id);
+    map.obs.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2, hh: h, a: 0, fill: true });
+    added++;
+  }
+  buildObsHash();
+  return added;
+}
+function nearestMain(G, cells) {
+  var best = 1e18, bp = -1, bm = -1;
+  var stride = Math.max(1, Math.floor(cells.length / 40));
+  var mainCells = [];
+  for (var m = 0; m < G.walk.length; m += 2) if (G.lab[m] === G.main) mainCells.push(m);
+  for (var a = 0; a < cells.length; a += stride) {
+    var ax = gx(G, cells[a]), ay = gy(G, cells[a]);
+    for (var b = 0; b < mainCells.length; b++) {
+      var ddx = gx(G, mainCells[b]) - ax, ddy = gy(G, mainCells[b]) - ay, dd = ddx * ddx + ddy * ddy;
+      if (dd < best) { best = dd; bp = cells[a]; bm = mainCells[b]; }
+    }
+  }
+  return { d: Math.sqrt(best), p: bp, m: bm };
+}
+function fixConnectivity() {
+  var st = { carved: 0, filled: 0, pockets: 0 };
+  for (var iter = 0; iter < 5; iter++) {
+    var G = connGrid();
+    if (G.main < 0) break;
+    var pockets = {};
+    for (var k = 0; k < G.walk.length; k++) {
+      var l = G.lab[k];
+      if (l >= 0 && l !== G.main) (pockets[l] || (pockets[l] = [])).push(k);
+    }
+    var keys = Object.keys(pockets);
+    if (!keys.length && G.spawnLinked) break;
+    if (iter === 0) st.pockets = keys.length;
+    for (var p = 0; p < keys.length; p++) {
+      var cells = pockets[keys[p]], done = false;
+      if (cells.length >= 6) {
+        var nm = nearestMain(G, cells);
+        if (nm.p >= 0 && nm.d < 30) {
+          var r = carveTo(G, nm.p, nm.m);
+          if (r > 0) { st.carved++; done = true; }
+        }
+      }
+      if (!done) { fillPocket(G, cells); st.filled++; }
+    }
+    if (!G.spawnLinked) {
+      var s1k = G.near(map.spawns[1]);
+      if (s1k >= 0) {
+        var nm2 = nearestMain(G, [s1k]);
+        if (nm2.m >= 0) carveTo(G, s1k, nm2.m);
+      }
+    }
+  }
+  for (var fin = 0; fin < 3; fin++) {
+    var GF = connGrid(), pk = {}, any = false;
+    for (var kf = 0; kf < GF.walk.length; kf++) { var lf = GF.lab[kf]; if (lf >= 0 && lf !== GF.main) { (pk[lf] || (pk[lf] = [])).push(kf); any = true; } }
+    if (!any) break;
+    for (var kk in pk) { fillPocket(GF, pk[kk]); st.filled++; }
+  }
+  map.connStats = st;
+  return st;
+}
+function reachablePoint(G, p, margin) {
+  if (!walkable(p.x, p.y, margin)) return false;
+  var k = G.near(p);
+  if (k < 0) return false;
+  if (Math.hypot(gx(G, k) - p.x, gy(G, k) - p.y) > 1.8) return false;
+  return G.lab[k] === G.main;
+}
+function auditMap() {
+  var G = connGrid(), unreach = 0, walkN = 0;
+  for (var k = 0; k < G.walk.length; k++) {
+    if (!G.walk[k]) continue;
+    walkN++;
+    if (G.lab[k] !== G.main) unreach++;
+  }
+  var bad = [];
+  function chk(kind, p, m) { if (!reachablePoint(G, p, m)) bad.push(kind); }
+  for (var i = 0; i < map.discs.length; i++) chk('disc', map.discs[i], FIGHT_R);
+  for (var h = 0; h < map.heals.length; h++) chk('heal', map.heals[h], FIGHT_R);
+  for (var q = 0; q < map.portals.length; q++) chk('portal', map.portals[q], FIGHT_R);
+  chk('spawnA', map.spawns[0], FIGHT_R); chk('spawnB', map.spawns[1], FIGHT_R);
+  return { unreachable: unreach, walkable: walkN, spawnLinked: G.spawnLinked, badPickups: bad, conn: map.connStats || null, castle: map.castleInfo || null, slivers: map.sliverFills || 0 };
+}
+
+// ---------- v4.2 castle: wide corridors (~4 fighter widths), rare tight segment, central courtyard ----------
+function buildCastle() {
+  var g = map.grid, RTK = RT.castle;
+  var minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9, cnt = 0;
+  for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
+    var id = iy * g.nx + ix;
+    if (g.reg[id] === RTK && g.sd[id] > 2.5) { var x = g.x0 + ix * g.cell, y = g.y0 + iy * g.cell; minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y); cnt++; }
+  }
+  map.castleInfo = null;
+  if (cnt < 60) return false;
+  var P = 9.0, T = 0.5; // corridor clear width = P - 2T = 8.0 = 4 fighter widths
+  var nx = Math.floor((maxx - minx) / P), ny = Math.floor((maxy - miny) / P);
+  if (nx < 2 || ny < 2) return false;
+  function at(i, j) { return j * nx + i; }
+  var inC = [];
+  for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++) {
+    var cx = minx + (i + 0.5) * P, cy = miny + (j + 0.5) * P;
+    inC.push(regionAt(cx, cy) === RTK && coastSD(cx, cy) > 3.0);
+  }
+  var cells = 0; for (var s0 = 0; s0 < inC.length; s0++) if (inC[s0]) cells++;
+  if (cells < 4) return false;
+  // courtyard: most castles, a 2x2 (or 3x2) block of cells near the castle centre, all inside
+  var court = new Uint8Array(nx * ny), hasCourt = false, courtCells = 0;
+  if (rnd() < 0.8 && nx >= 3 && ny >= 3) {
+    var ccx = 0, ccy = 0, cn = 0;
+    for (var j1 = 0; j1 < ny; j1++) for (var i1 = 0; i1 < nx; i1++) if (inC[at(i1, j1)]) { ccx += i1; ccy += j1; cn++; }
+    ccx /= cn; ccy /= cn;
+    var bestB = null, bestD = 1e9;
+    var sizes = rnd() < 0.35 ? [[3, 2], [2, 3], [2, 2]] : [[2, 2], [3, 2], [2, 3]];
+    for (var sz = 0; sz < sizes.length && !bestB; sz++) {
+      var bw = sizes[sz][0], bh = sizes[sz][1];
+      for (var bj = 0; bj + bh <= ny; bj++) for (var bi = 0; bi + bw <= nx; bi++) {
+        var all = true;
+        for (var qj = 0; qj < bh && all; qj++) for (var qi = 0; qi < bw; qi++) if (!inC[at(bi + qi, bj + qj)]) { all = false; break; }
+        if (!all) continue;
+        var d = Math.hypot(bi + (bw - 1) / 2 - ccx, bj + (bh - 1) / 2 - ccy);
+        if (d < bestD) { bestD = d; bestB = { i: bi, j: bj, w: bw, h: bh }; }
+      }
+    }
+    if (bestB) {
+      for (var qj2 = 0; qj2 < bestB.h; qj2++) for (var qi2 = 0; qi2 < bestB.w; qi2++) { court[at(bestB.i + qi2, bestB.j + qj2)] = 1; courtCells++; }
+      hasCourt = true;
+    }
+  }
+  // maze via randomized DFS
+  var openR = new Uint8Array(nx * ny), openD = new Uint8Array(nx * ny), seen = new Uint8Array(nx * ny);
+  for (var s = 0; s < nx * ny; s++) {
+    if (!inC[s] || seen[s]) continue;
+    var stack = [s]; seen[s] = 1;
+    while (stack.length) {
+      var c = stack[stack.length - 1];
+      var ci = c % nx, cj = (c - ci) / nx;
+      var nb = [];
+      if (ci + 1 < nx && inC[at(ci + 1, cj)] && !seen[at(ci + 1, cj)]) nb.push([at(ci + 1, cj), 'R']);
+      if (ci - 1 >= 0 && inC[at(ci - 1, cj)] && !seen[at(ci - 1, cj)]) nb.push([at(ci - 1, cj), 'L']);
+      if (cj + 1 < ny && inC[at(ci, cj + 1)] && !seen[at(ci, cj + 1)]) nb.push([at(ci, cj + 1), 'D']);
+      if (cj - 1 >= 0 && inC[at(ci, cj - 1)] && !seen[at(ci, cj - 1)]) nb.push([at(ci, cj - 1), 'U']);
+      if (!nb.length) { stack.pop(); continue; }
+      var pick = nb[Math.floor(rnd() * nb.length)], n = pick[0], dir = pick[1];
+      if (dir === 'R') openR[c] = 1; else if (dir === 'L') openR[n] = 1; else if (dir === 'D') openD[c] = 1; else openD[n] = 1;
+      seen[n] = 1; stack.push(n);
+    }
+  }
+  // loops
+  for (var l = 0; l < cells * 0.35; l++) {
+    var li = Math.floor(rnd() * nx), lj = Math.floor(rnd() * ny), lc = at(li, lj);
+    if (!inC[lc]) continue;
+    if (rnd() < 0.5 && li + 1 < nx && inC[at(li + 1, lj)]) openR[lc] = 1;
+    else if (lj + 1 < ny && inC[at(li, lj + 1)]) openD[lc] = 1;
+  }
+  // courtyard interior fully open; count / add entrances from neighbouring cells
+  var courtEntr = 0, courtSides = [];
+  if (hasCourt) {
+    for (var jj0 = 0; jj0 < ny; jj0++) for (var ii0 = 0; ii0 < nx; ii0++) {
+      var id0 = at(ii0, jj0); if (!court[id0]) continue;
+      if (ii0 + 1 < nx && inC[at(ii0 + 1, jj0)]) { if (court[at(ii0 + 1, jj0)]) openR[id0] = 1; else courtSides.push({ c: id0, d: 'R' }); }
+      if (jj0 + 1 < ny && inC[at(ii0, jj0 + 1)]) { if (court[at(ii0, jj0 + 1)]) openD[id0] = 1; else courtSides.push({ c: id0, d: 'D' }); }
+      if (ii0 - 1 >= 0 && inC[at(ii0 - 1, jj0)] && !court[at(ii0 - 1, jj0)]) courtSides.push({ c: id0, d: 'L' });
+      if (jj0 - 1 >= 0 && inC[at(ii0, jj0 - 1)] && !court[at(ii0, jj0 - 1)]) courtSides.push({ c: id0, d: 'U' });
+    }
+    function isOpenSide(sd) {
+      if (sd.d === 'R') return openR[sd.c];
+      if (sd.d === 'D') return openD[sd.c];
+      if (sd.d === 'L') { var i = sd.c % nx; return openR[sd.c - 1]; }
+      return openD[sd.c - nx];
+    }
+    function openSide(sd) {
+      if (sd.d === 'R') openR[sd.c] = 1;
+      else if (sd.d === 'D') openD[sd.c] = 1;
+      else if (sd.d === 'L') openR[sd.c - 1] = 1;
+      else openD[sd.c - nx] = 1;
+    }
+    for (var cs = 0; cs < courtSides.length; cs++) if (isOpenSide(courtSides[cs])) courtEntr++;
+    shuffle(courtSides);
+    for (var cs2 = 0; cs2 < courtSides.length && courtEntr < 3; cs2++) if (!isOpenSide(courtSides[cs2])) { openSide(courtSides[cs2]); courtEntr++; }
+  }
+  var walls = [];
+  function wallV(x, y0, y1) { if (y1 - y0 < 0.05) return; walls.push({ kind: 'wall', x: x, y: (y0 + y1) / 2, hw: (y1 - y0) / 2 + T, hh: T, a: Math.PI / 2, cav: true, castle: true }); }
+  function wallH(y, x0, x1) { if (x1 - x0 < 0.05) return; walls.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2 + T, hh: T, a: 0, cav: true, castle: true }); }
+  // rare tight segment: on ~30% of castles, narrow ONE internal opening to ~1.8 fighter widths
+  var tightWanted = rnd() < 0.3, tightCands = [], tightDone = 0;
+  var entr = [];
+  for (var jj = 0; jj < ny; jj++) for (var ii = 0; ii < nx; ii++) {
+    var id2 = at(ii, jj); if (!inC[id2]) continue;
+    var X0 = minx + ii * P, X1 = X0 + P, Y0 = miny + jj * P, Y1 = Y0 + P;
+    var rIn = ii + 1 < nx && inC[at(ii + 1, jj)];
+    if (rIn) {
+      if (!openR[id2]) wallV(X1, Y0, Y1);
+      else if (!(court[id2] && court[at(ii + 1, jj)])) tightCands.push({ v: true, x: X1, a0: Y0 + T, a1: Y1 - T });
+    } else if (coastSD(X1 + 1.5, (Y0 + Y1) / 2) > 1.5) entr.push({ x: X1, y0: Y0, y1: Y1, v: true });
+    else wallV(X1, Y0, Y1);
+    var dIn = jj + 1 < ny && inC[at(ii, jj + 1)];
+    if (dIn) {
+      if (!openD[id2]) wallH(Y1, X0, X1);
+      else if (!(court[id2] && court[at(ii, jj + 1)])) tightCands.push({ v: false, x: Y1, a0: X0 + T, a1: X1 - T });
+    } else if (coastSD((X0 + X1) / 2, Y1 + 1.5) > 1.5) entr.push({ x: Y1, y0: X0, y1: X1, v: false });
+    else wallH(Y1, X0, X1);
+    if (ii === 0 || !inC[at(ii - 1, jj)]) {
+      if (coastSD(X0 - 1.5, (Y0 + Y1) / 2) > 1.5) entr.push({ x: X0, y0: Y0, y1: Y1, v: true }); else wallV(X0, Y0, Y1);
+    }
+    if (jj === 0 || !inC[at(ii, jj - 1)]) {
+      if (coastSD((X0 + X1) / 2, Y0 - 1.5) > 1.5) entr.push({ x: Y0, y0: X0, y1: X1, v: false }); else wallH(Y0, X0, X1);
+    }
+  }
+  if (tightWanted && tightCands.length) {
+    var tc = tightCands[Math.floor(rnd() * tightCands.length)];
+    var gap = 3.6; // ~1.8 fighter widths, above the 1.5 minimum so it stays passable
+    var mid = (tc.a0 + tc.a1) / 2 + rr(-0.8, 0.8);
+    if (tc.v) { wallV(tc.x, tc.a0 - T, mid - gap / 2); wallV(tc.x, mid + gap / 2, tc.a1 + T); }
+    else { wallH(tc.x, tc.a0 - T, mid - gap / 2); wallH(tc.x, mid + gap / 2, tc.a1 + T); }
+    tightDone = 1;
+  }
+  if (entr.length > 4) {
+    var keep = 2 + Math.floor(rnd() * 3);
+    for (var e = 0; e < entr.length; e++) entr[e].k = rnd();
+    entr.sort(function (a, b) { return a.k - b.k; });
+    for (var e2 = keep; e2 < entr.length; e2++) { var en = entr[e2]; if (en.v) wallV(en.x, en.y0, en.y1); else wallH(en.x, en.y0, en.y1); }
+  }
+  for (var w = 0; w < walls.length; w++) map.obs.push(walls[w]);
+  map.castleInfo = { cells: cells, courtyard: hasCourt, courtCells: courtCells, courtEntrances: courtEntr, tight: tightDone, pitch: P, corridor: P - 2 * T };
+  return true;
+}
+
+// measure castle passage widths: for open castle cells, cast rays to walls
+function castleStats() {
+  var info = map.castleInfo;
+  if (!info) return null;
+  return info;
+}
+
 function clearOfSpawns(x, y, R, sp, extra) {
   for (var i = 0; i < sp.length; i++) if (Math.hypot(x - sp[i].x, y - sp[i].y) < R + extra) return false;
   return true;
@@ -486,7 +1055,8 @@ function genMap(s) {
     var g = map.grid;
     // cavern walls
     map.hasCavernBuilt = map.hasCavern ? buildCavern(RT.cavern, false) : false;
-    map.hasCastleBuilt = map.hasCastle ? buildCavern(RT.castle, true) : false;
+    map.hasCastleBuilt = map.hasCastle ? buildCastle() : false;
+    if (!map.hasCastleBuilt) map.castleInfo = null;
     buildObsHash();
     // scatter contents by biome: open biomes stay nearly empty, dense ones get crowded
     var step = 2.2;
@@ -534,12 +1104,16 @@ function genMap(s) {
       }
     }
     buildObsHash();
+    map.spawns = [sA, sB];
+    map.sliverFills = closeSlivers();
     if (walkable(sA.x, sA.y, 1.6) && walkable(sB.x, sB.y, 1.6) && pathExists(sA, sB)) ok = true;
   }
   if (!ok) { // last resort: strip obstacles
     map.obs = []; map.pits = []; buildObsHash();
   }
   map.spawns = [sA, sB];
+  fixConnectivity();
+  map.reach = connGrid();
   placeDiscs();
   buildTerrain();
   if (SHOW_RADAR) buildRadar(); // radar kept but not built while hidden
@@ -549,7 +1123,13 @@ function addCircle(kind, x, y, r, sp) {
   if (coastSD(x, y) < r + 1.0) return false;
   if (!clearOfSpawns(x, y, r, sp, 3.5)) return false;
   if (inPit(x, y, r + 1.0) || inLava(x, y, r + 1.0)) return false;
-  if (inObs(x, y, r + (kind === 'tree' ? 0.9 : 0.7))) return false;
+  for (var oi = 0; oi < map.obs.length; oi++) if (inObsPt(map.obs[oi], x, y, r + MIN_GAP)) return false; // v4.2: keep gaps >= 1.5 fighter widths
+  for (var pi = 0; pi < map.pits.length; pi++) {
+    var pit = map.pits[pi];
+    if (Math.hypot(x - pit.x, y - pit.y) > pit.r + r + MIN_GAP) continue;
+    if (inPoly(x, y, pit.pts)) return false;
+    for (var pk = 0; pk < pit.pts.length; pk++) if (distToSeg(x, y, pit.pts[pk].x, pit.pts[pk].y, pit.pts[(pk + 1) % pit.pts.length].x, pit.pts[(pk + 1) % pit.pts.length].y) < r + MIN_GAP) return false;
+  }
   map.obs.push({ kind: kind, x: x, y: y, r: r });
   buildObsHash();
   return true;
@@ -578,7 +1158,7 @@ function placeDiscs() {
   var cands = [];
   for (var t = 0; t < 900; t++) {
     var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
-    if (!walkable(x, y, 1.3)) continue;
+    if (!walkable(x, y, 1.3) || !reachablePoint(map.reach, { x: x, y: y }, 1.05)) continue;
     var ds = Math.min(Math.hypot(x - map.spawns[0].x, y - map.spawns[0].y), Math.hypot(x - map.spawns[1].x, y - map.spawns[1].y));
     if (ds < 12) continue;
     var rg = regionAt(x, y);
@@ -595,7 +1175,7 @@ function placeDiscs() {
   for (var i = 0; i < cands.length && map.discs.length < n; i++) {
     var c = cands[i], ok = true;
     for (var j = 0; j < map.discs.length; j++) if (Math.hypot(c.x - map.discs[j].x, c.y - map.discs[j].y) < 14) ok = false;
-    if (ok && !pathExists(map.spawns[0], c)) ok = false;
+    if (ok && !reachablePoint(map.reach, c, 1.05)) ok = false;
     if (ok) map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, col: PORTAL_COLS[map.discs.length % PORTAL_COLS.length], portal: null });
   }
 }
@@ -789,7 +1369,7 @@ function placeV4() {
   var hc = [];
   for (var t = 0; t < 700; t++) {
     var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
-    if (!walkable(x, y, 1.2)) continue;
+    if (!walkable(x, y, 1.2) || !reachablePoint(map.reach, { x: x, y: y }, FIGHT_R)) continue;
     if (Math.min(Math.hypot(x - sp[0].x, y - sp[0].y), Math.hypot(x - sp[1].x, y - sp[1].y)) < 10) continue;
     var rg = regionAt(x, y), sc = rnd() * 3;
     if (rg === RT.forest || rg === RT.cavern || rg === RT.castle) sc += 3;
@@ -801,7 +1381,7 @@ function placeV4() {
     var c = hc[i], ok = true;
     for (var j = 0; j < map.heals.length; j++) if (Math.hypot(c.x - map.heals[j].x, c.y - map.heals[j].y) < 18) ok = false;
     for (var d0 = 0; d0 < map.discs.length; d0++) if (Math.hypot(c.x - map.discs[d0].x, c.y - map.discs[d0].y) < 6) ok = false;
-    if (ok && !pathExists(sp[0], c)) ok = false;
+    if (ok && !reachablePoint(map.reach, c, FIGHT_R)) ok = false;
     if (ok) map.heals.push({ x: c.x, y: c.y, used: false });
   }
   // portal sites: precomputed per disc, hidden until that disc is first mounted
@@ -810,7 +1390,7 @@ function placeV4() {
     var pc = [], best = null;
     for (var t2 = 0; t2 < 700; t2++) {
       var px = rr(-map.bx, map.bx), py = rr(-map.by, map.by);
-      if (!walkable(px, py, 2.0)) continue;
+      if (!walkable(px, py, 2.0) || !reachablePoint(map.reach, { x: px, y: py }, 1.05)) continue;
       var ddisc = Math.hypot(px - d.x, py - d.y);
       if (ddisc < 28) continue;
       var pr = regionAt(px, py);
@@ -826,8 +1406,8 @@ function placeV4() {
       pc.push({ x: px, y: py, s: s2 });
     }
     pc.sort(function (a, b) { return b.s - a.s; });
-    for (var k2 = 0; k2 < pc.length; k2++) { if (pathExists(d, pc[k2])) { best = pc[k2]; break; } }
-    if (!best) best = pc[0] || freeSpotNear(sp[0].x, sp[0].y, 2) || { x: sp[0].x, y: sp[0].y };
+    for (var k2 = 0; k2 < pc.length; k2++) { if (reachablePoint(map.reach, pc[k2], 1.05)) { best = pc[k2]; break; } }
+    if (!best) best = freeSpotNear(d.x, d.y, 1.05) || { x: d.x, y: d.y };
     var po = { x: best.x, y: best.y, disc: d, col: d.col, open: false, seen: false, r: 1.9 };
     d.portal = po; map.portals.push(po);
   }
@@ -836,6 +1416,7 @@ function openPortalFor(d) {
   if (!d || !d.portal || d.portal.open) return;
   d.portal.open = true;
   say('A PORTAL HAS OPENED', 2.8);
+  SND.portalOpen();
 }
 function checkPortalAndHeal(f) {
   if (f.falling || !f.alive || round.over) return;
@@ -850,6 +1431,7 @@ function checkPortalAndHeal(f) {
         if (f.ai) f.ai.flee = false;
         rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
         say(f.isAI ? 'AI FOUND A HEAL' : 'HEALED', 1.8);
+        SND.heal();
       }
     }
   }
@@ -860,6 +1442,7 @@ function checkPortalAndHeal(f) {
     if (f.isAI) { score.escA++; endRound('ea', 'AI ESCAPED'); }
     else { score.escP++; endRound('ep', 'YOU ESCAPED'); }
     f.escaped = true;
+    SND.escape();
   }
 }
 function updatePortalSeen() {
@@ -1080,7 +1663,7 @@ function stepDiscs(dt) {
 
 
 // ---------- gamepad (standard mapping: DualSense / DualShock 4 over Bluetooth) ----------
-var gp = { connected: false, lx: 0, ly: 0, lm: 0, rx: 0, ry: 0, rm: 0, shield: false, prevShield: false, shieldDownAt: 0, prevDis: false, prevNew: false, prevReset: false, index: -1 };
+var gp = { connected: false, lx: 0, ly: 0, lm: 0, rx: 0, ry: 0, rm: 0, shield: false, prevShield: false, shieldDownAt: 0, prevDis: false, prevNew: false, prevReset: false, prevMute: false, index: -1 };
 var GP_DZ = 0.15;
 function gpStick(x, y) {
   var d = Math.hypot(x, y);
@@ -1111,6 +1694,12 @@ function pollGamepad() {
   var nm = btn(9); // Options / Start
   if (nm && !gp.prevNew) boot(randomSeed());
   gp.prevNew = nm;
+  var anyBtn = false;
+  for (var bi = 0; bi < (pad.buttons ? pad.buttons.length : 0); bi++) if (btn(bi)) { anyBtn = true; break; }
+  if (anyBtn && !SFX.unlocked) sfxUnlock();
+  var mu = btn(10) || btn(17); // L3 or touchpad click
+  if (mu && !gp.prevMute) toggleMute();
+  gp.prevMute = mu;
   var rs = btn(8); // Share / Create
   if (rs && !gp.prevReset) { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; boot(randomSeed()); }
   gp.prevReset = rs;
@@ -1251,6 +1840,7 @@ function startFall(f, why) {
   f.falling = true; f.fallT = 0; f.fallWhy = why;
   if (f.disc) { f.disc.rider = null; f.disc = null; }
   if (why === 'water') rings.push({ x: f.x, y: f.y, t: 0, kind: 'water' });
+  if (why === 'water') SND.splash(); else if (why === 'lava') SND.lava(); else SND.whistle();
   f.vx = 0; f.vy = 0;
 }
 function kill(f) { if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
@@ -1261,7 +1851,7 @@ function sever(v, name, p, hx, hy, att) {
   var sp = Math.min(att.axeSpeed, 14) * 0.55 + 2;
   parts.push({ kind: name, x: p.x, y: p.y, vx: dx / d * sp + att.vx * 0.3, vy: dy / d * sp + att.vy * 0.3, a: Math.random() * 6, w: (Math.random() - 0.5) * 18, r: p.r, skin: v.isAI ? '#b9a58c' : '#d8c3a5' });
   splash(p.x, p.y, 16, true);
-  if (name === 'head') kill(v);
+  if (name === 'head') { kill(v); SND.decap(); } else SND.chop();
 }
 
 function knock(v, nx, ny, imp) {
@@ -1295,6 +1885,7 @@ function hitTarget(att, def) {
       knock(def, bx / bd, by / bd, Math.min(att.axeSpeed, 16) * 0.12);
       splash(h.x, h.y, 2, false);
       stats.blocks++;
+      SND.clang();
       return;
     }
   }
@@ -1314,6 +1905,7 @@ function hitTarget(att, def) {
       if (def.isAI) def.ai.retreatT = Math.max(def.ai.retreatT, 0.7 + Math.random() * 0.5);
       if (name !== 'torso' && power > 9.5) sever(def, name, p, h.x, h.y, att);
       else {
+        SND.thud(power);
         splash(h.x, h.y, power > 6 ? 6 : 2, false);
         if (name === 'torso' && power > 6) {
           def.torso += power > 13 ? 2 : 1;
@@ -1340,6 +1932,7 @@ function bashTarget(att, def) {
     att.vx *= -0.3; att.vy *= -0.3;
     att.bashHit = true;
     stats.bashes++;
+    SND.bash();
   }
 }
 
@@ -2100,7 +2693,7 @@ function drawHud() {
   // seed small bottom-left
   ctx.globalAlpha = 0.6;
   ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
-  ctx.textAlign = 'center'; ctx.fillText('Bile v4.1 · seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
+  ctx.textAlign = 'center'; ctx.fillText('Bile v4.2 · seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
   ctx.globalAlpha = 1;
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
@@ -2126,6 +2719,226 @@ function drawRoundOver() {
 }
 
 
+
+// ---------- v4.2: procedural sound (Web Audio, no files) ----------
+var SFX = { ctx: null, master: null, comp: null, noise: null, voices: 0, muted: false, hum: null, humGain: null, played: {}, unlocked: false, maxVoices: 14 };
+try { SFX.muted = localStorage.getItem('bileMute') === '1'; } catch (e) {}
+function sfxInit() {
+  if (SFX.ctx) return SFX.ctx;
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  try {
+    var c = new AC();
+    var comp = c.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.knee.value = 12; comp.ratio.value = 8; comp.attack.value = 0.003; comp.release.value = 0.18;
+    var master = c.createGain();
+    master.gain.value = SFX.muted ? 0 : 0.8;
+    master.connect(comp); comp.connect(c.destination);
+    var len = Math.floor(c.sampleRate * 1.0), buf = c.createBuffer(1, len, c.sampleRate), d = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    SFX.ctx = c; SFX.comp = comp; SFX.master = master; SFX.noise = buf;
+  } catch (e) { SFX.ctx = null; }
+  return SFX.ctx;
+}
+function sfxUnlock() {
+  var c = sfxInit();
+  if (c && c.state === 'suspended') { try { c.resume(); } catch (e) {} }
+  SFX.unlocked = !!c;
+}
+['pointerdown', 'touchstart', 'mousedown', 'keydown'].forEach(function (ev) {
+  window.addEventListener(ev, sfxUnlock, { capture: true, passive: true });
+});
+function sfxReady() { return SFX.ctx && SFX.ctx.state === 'running' && !SFX.muted; }
+function sfxCount(name) { SFX.played[name] = (SFX.played[name] || 0) + 1; }
+function voiceOk() { return SFX.voices < SFX.maxVoices; }
+function track(node, stopAt) {
+  SFX.voices++;
+  node.onended = function () { SFX.voices = Math.max(0, SFX.voices - 1); try { node.disconnect(); } catch (e) {} };
+}
+// filtered noise burst with optional frequency sweep
+function nBurst(o) {
+  var c = SFX.ctx, t = c.currentTime + (o.delay || 0);
+  var src = c.createBufferSource(); src.buffer = SFX.noise; src.loop = true;
+  var f = c.createBiquadFilter(); f.type = o.type || 'bandpass'; f.Q.value = o.q || 1;
+  f.frequency.setValueAtTime(o.f0, t);
+  if (o.f1) f.frequency.exponentialRampToValueAtTime(o.f1, t + o.dur);
+  var g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.001, o.vol), t + (o.atk || 0.01));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  src.connect(f); f.connect(g); g.connect(SFX.master);
+  src.start(t, Math.random() * 0.5); src.stop(t + o.dur + 0.02);
+  track(src);
+}
+// oscillator tone with pitch glide
+function tone(o) {
+  var c = SFX.ctx, t = c.currentTime + (o.delay || 0);
+  var osc = c.createOscillator(); osc.type = o.wave || 'sine';
+  osc.frequency.setValueAtTime(o.f0, t);
+  if (o.f1) osc.frequency.exponentialRampToValueAtTime(o.f1, t + o.dur);
+  var g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(0.001, o.vol), t + (o.atk || 0.005));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  var out = g;
+  if (o.lp) { var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = o.lp; osc.connect(lp); lp.connect(g); }
+  else osc.connect(g);
+  g.connect(SFX.master);
+  osc.start(t); osc.stop(t + o.dur + 0.02);
+  track(osc);
+}
+var SND = {
+  whoosh: function (sp) {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('whoosh');
+    var k = clamp(sp / 14, 0.15, 1);
+    nBurst({ f0: 400 + 500 * k, f1: 1400 + 1800 * k, dur: 0.22 - 0.08 * k, vol: 0.08 + 0.22 * k, q: 1.4, atk: 0.05 });
+  },
+  thud: function (dmg) {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('thud');
+    var k = clamp(dmg / 14, 0.15, 1);
+    tone({ f0: 150 + 40 * k, f1: 55, dur: 0.12 + 0.08 * k, vol: 0.25 + 0.4 * k, wave: 'triangle' });
+    nBurst({ f0: 900, f1: 250, dur: 0.07, vol: 0.12 + 0.2 * k, type: 'lowpass' });
+  },
+  chop: function () {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('chop');
+    nBurst({ f0: 2500, f1: 500, dur: 0.09, vol: 0.4, q: 0.8 });
+    tone({ f0: 220, f1: 70, dur: 0.16, vol: 0.4, wave: 'square', lp: 900 });
+    nBurst({ f0: 700, f1: 300, dur: 0.28, vol: 0.22, delay: 0.05, type: 'lowpass' });
+  },
+  decap: function () {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('decap');
+    nBurst({ f0: 3000, f1: 350, dur: 0.14, vol: 0.55, q: 0.7 });
+    tone({ f0: 160, f1: 40, dur: 0.35, vol: 0.6, wave: 'square', lp: 700 });
+    tone({ f0: 90, f1: 35, dur: 0.45, vol: 0.5, wave: 'sine', delay: 0.03 });
+    nBurst({ f0: 600, f1: 200, dur: 0.4, vol: 0.3, delay: 0.08, type: 'lowpass' });
+  },
+  clang: function () {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('clang');
+    var base = 1850;
+    [1, 1.51, 2.13, 2.77].forEach(function (r, i) { tone({ f0: base * r, dur: 0.35 - i * 0.05, vol: 0.16 / (i + 1), wave: 'sine' }); });
+    nBurst({ f0: 5000, dur: 0.03, vol: 0.25, type: 'highpass' });
+  },
+  bash: function () {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('bash');
+    tone({ f0: 120, f1: 45, dur: 0.2, vol: 0.55, wave: 'sine' });
+    nBurst({ f0: 1200, f1: 300, dur: 0.1, vol: 0.3, type: 'lowpass' });
+  },
+  step: function () {
+    if (!sfxReady() || SFX.voices > 6) return; sfxCount('step');
+    nBurst({ f0: 300 + Math.random() * 200, dur: 0.045, vol: 0.05, type: 'lowpass' });
+  },
+  mount: function () {
+    if (!sfxReady()) return; sfxCount('mount');
+    [660, 880, 1320].forEach(function (f, i) { tone({ f0: f, dur: 0.16, vol: 0.18, wave: 'triangle', delay: i * 0.06 }); });
+  },
+  splash: function () {
+    if (!sfxReady()) return; sfxCount('splash');
+    nBurst({ f0: 1800, f1: 300, dur: 0.6, vol: 0.4, type: 'lowpass' });
+    tone({ f0: 400, f1: 120, dur: 0.4, vol: 0.15, wave: 'sine', delay: 0.1 });
+  },
+  lava: function () {
+    if (!sfxReady()) return; sfxCount('lava');
+    nBurst({ f0: 4500, f1: 2500, dur: 0.7, vol: 0.35, type: 'highpass' });
+    nBurst({ f0: 300, dur: 0.5, vol: 0.2, type: 'lowpass' });
+  },
+  whistle: function () {
+    if (!sfxReady()) return; sfxCount('whistle');
+    tone({ f0: 1400, f1: 220, dur: 0.7, vol: 0.25, wave: 'sine' });
+  },
+  portalOpen: function () {
+    if (!sfxReady()) return; sfxCount('portalOpen');
+    nBurst({ f0: 200, f1: 2400, dur: 0.6, vol: 0.3, q: 2 });
+    tone({ f0: 180, f1: 720, dur: 0.6, vol: 0.15, wave: 'sawtooth', lp: 1500 });
+  },
+  escape: function () {
+    if (!sfxReady()) return; sfxCount('escape');
+    tone({ f0: 200, f1: 3000, dur: 0.25, vol: 0.3, wave: 'sawtooth', lp: 4000 });
+    nBurst({ f0: 3000, f1: 6000, dur: 0.3, vol: 0.3, type: 'highpass', delay: 0.1 });
+  },
+  heal: function () {
+    if (!sfxReady()) return; sfxCount('heal');
+    [784, 988, 1175, 1568].forEach(function (f, i) { tone({ f0: f, f1: f * 1.01, dur: 0.35, vol: 0.12, wave: 'sine', delay: i * 0.07 }); });
+  },
+  win: function () {
+    if (!sfxReady()) return; sfxCount('win');
+    [392, 523, 659, 784].forEach(function (f, i) { tone({ f0: f, dur: 0.22, vol: 0.22, wave: 'square', lp: 2500, delay: i * 0.11 }); });
+  },
+  lose: function () {
+    if (!sfxReady()) return; sfxCount('lose');
+    [330, 294, 247, 165].forEach(function (f, i) { tone({ f0: f, f1: f * 0.97, dur: 0.28, vol: 0.22, wave: 'sawtooth', lp: 1200, delay: i * 0.16 }); });
+  }
+};
+function humStart() {
+  if (!SFX.ctx || SFX.hum) return;
+  var c = SFX.ctx;
+  var o1 = c.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 70;
+  var o2 = c.createOscillator(); o2.type = 'square'; o2.frequency.value = 35;
+  var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
+  var g = c.createGain(); g.gain.value = 0;
+  o1.connect(lp); o2.connect(lp); lp.connect(g); g.connect(SFX.master);
+  o1.start(); o2.start();
+  SFX.hum = { o1: o1, o2: o2, lp: lp }; SFX.humGain = g;
+}
+function humUpdate() {
+  var rider = null;
+  if (typeof P !== 'undefined' && P && P.disc && !P.falling) rider = P;
+  else if (typeof A !== 'undefined' && A && A.disc && !A.falling) rider = A;
+  if (!rider || !SFX.ctx) {
+    if (SFX.humGain && SFX.humGain.gain.value > 0) SFX.humGain.gain.setTargetAtTime(0, SFX.ctx.currentTime, 0.08);
+    return;
+  }
+  humStart();
+  var sp = Math.hypot(rider.vx, rider.vy);
+  var f = 60 + sp * 9;
+  var t = SFX.ctx.currentTime;
+  SFX.hum.o1.frequency.setTargetAtTime(f, t, 0.05);
+  SFX.hum.o2.frequency.setTargetAtTime(f / 2, t, 0.05);
+  SFX.hum.lp.frequency.setTargetAtTime(350 + sp * 60, t, 0.08);
+  SFX.humGain.gain.setTargetAtTime(SFX.muted ? 0 : (rider === P ? 0.07 : 0.035), t, 0.1);
+  SFX.humSpeed = sp;
+}
+function setMuted(m) {
+  SFX.muted = !!m;
+  try { localStorage.setItem('bileMute', SFX.muted ? '1' : '0'); } catch (e) {}
+  if (SFX.master) SFX.master.gain.setTargetAtTime(SFX.muted ? 0 : 0.8, SFX.ctx.currentTime, 0.02);
+  var b = document.getElementById('mute'); if (b) b.textContent = SFX.muted ? '\uD83D\uDD07' : '\uD83D\uDD0A';
+}
+function toggleMute() { sfxUnlock(); setMuted(!SFX.muted); }
+(function () {
+  var b = document.getElementById('mute');
+  if (!b) return;
+  b.textContent = SFX.muted ? '\uD83D\uDD07' : '\uD83D\uDD0A';
+  b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); toggleMute(); });
+  b.addEventListener('click', function (e) { e.preventDefault(); });
+})();
+
+// per-frame sound watchers: swings, footsteps, disc hum
+var sndPrev = { pSp: 0, aSp: 0, pCool: 0, aCool: 0, pDist: 0, px: null, py: null, pDisc: false, aDisc: false, over: false };
+function sndWatch(dt) {
+  if (typeof P === 'undefined' || !P) return;
+  sndPrev.pCool -= dt; sndPrev.aCool -= dt;
+  function swing(f, key, ck) {
+    var sp = f.axeSpeed || 0;
+    if (f.armR && !f.shieldMode && sp > 4.5 && sndPrev[key] <= 4.5 && sndPrev[ck] <= 0 && !f.falling) { SND.whoosh(sp); sndPrev[ck] = 0.18; }
+    sndPrev[key] = sp;
+  }
+  swing(P, 'pSp', 'pCool'); swing(A, 'aSp', 'aCool');
+  if (sndPrev.px !== null && !P.disc && !P.falling && P.alive) {
+    sndPrev.pDist += Math.hypot(P.x - sndPrev.px, P.y - sndPrev.py);
+    if (sndPrev.pDist > 1.7) { sndPrev.pDist = 0; SND.step(); }
+  }
+  sndPrev.px = P.x; sndPrev.py = P.y;
+  var pd = !!P.disc, ad = !!A.disc;
+  if ((pd && !sndPrev.pDisc) || (ad && !sndPrev.aDisc)) SND.mount();
+  sndPrev.pDisc = pd; sndPrev.aDisc = ad;
+  humUpdate();
+  if (round.over && !sndPrev.over) {
+    var w = round.winner;
+    if (w === 'p' || w === 'ep') SND.win(); else if (w === 'a' || w === 'ea') SND.lose();
+  }
+  sndPrev.over = round.over;
+}
+
 // ---------- loop ----------
 var last = performance.now(), ready = false, lastRebuild = -1e9;
 function resetCtx() {
@@ -2136,7 +2949,7 @@ function frame(now) {
   var dt = clamp((now - last) / 1000, 0, 0.033); last = now;
   if (!ready) return;
   var n = 2, h = dt / n;
-  try { for (var i = 0; i < n; i++) update(h); } catch (e) { reportError('update', e); }
+  try { for (var i = 0; i < n; i++) update(h); sndWatch(dt); } catch (e) { reportError('update', e); }
   if (ctx.isContextLost ? ctx.isContextLost() : ctxLost) return;
   if (terrDirty && now - lastRebuild > 1000) { terrDirty = false; lastRebuild = now; try { buildTerrain(); } catch (e) { reportError('terrain rebuild', e); } }
   try { draw(); } catch (e) { reportError('draw', e); try { resetCtx(); } catch (x) {} }
@@ -2170,7 +2983,10 @@ window.__bile = {
   step: function (dt) { update(dt); },
   draw: function () { draw(); },
   camStep: function (dt) { updateCam(dt); },
-  errors: function () { return { count: errCount, last: errLast }; }
+  errors: function () { return { count: errCount, last: errLast }; },
+  audit: function () { return auditMap(); },
+  sfx: function () { return { state: SFX.ctx ? SFX.ctx.state : null, muted: SFX.muted, played: SFX.played, voices: SFX.voices, hum: SFX.humGain ? SFX.humGain.gain.value : 0, humSpeed: SFX.humSpeed || 0 }; },
+  snd: function (n, a) { sfxUnlock(); SND[n](a); }
 };
 })();
 </script>
