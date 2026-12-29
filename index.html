@@ -4,28 +4,58 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile v3.1 (restored)</title>
+<title>Bile v4.1</title>
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<!-- Bile v4.1 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
   .btn { position:fixed; top:calc(8px + env(safe-area-inset-top, 0px)); z-index:5; font:bold 14px sans-serif; padding:8px 12px; background:#3a2e24; color:#e8dcc0; border:2px solid #8a7455; border-radius:6px; touch-action:none; }
   #reset { right:10px; }
   #newmap { right:96px; }
+  canvas { background:#123040; }
+  #err { position:fixed; left:8px; right:8px; top:calc(110px + env(safe-area-inset-top, 0px)); z-index:9; display:none; font:11px/1.35 monospace; color:#ffd0c0; background:rgba(60,10,10,0.88); padding:5px 7px; border-radius:4px; white-space:pre-wrap; word-break:break-word; pointer-events:none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <button class="btn" id="newmap">NEW MAP</button>
 <button class="btn" id="reset">RESET</button>
+<div id="err"></div>
 <script>
 (function () {
 'use strict';
-var cv = document.getElementById('c'), ctx = cv.getContext('2d');
+// ---------- v4.1: error reporting + safe rendering ----------
+var errBox = document.getElementById('err'), errCount = 0, errLast = '';
+function reportError(where, e) {
+  errCount++;
+  var msg = where + ': ' + ((e && e.message) || String(e));
+  var loc = e && e.stack ? (String(e.stack).match(/:(\d+):(\d+)/) || [])[1] : '';
+  if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
+  if (errCount < 5 || errCount % 60 === 0) {
+    var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
+    errBox.textContent = 'Bile v4.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.style.display = 'block';
+  }
+}
+window.addEventListener('error', function (e) { reportError('page', e.error || e.message); });
+// ?safe=1 renders on the CPU at 1x, as a fallback for GPU glitches
+var SAFE = /[?&]safe=1/.test(location.search);
+var ctxLost = false, terrDirty = false;
+var cv = document.getElementById('c');
+var ctx = SAFE ? cv.getContext('2d', { willReadFrequently: true }) : cv.getContext('2d');
+cv.addEventListener('contextlost', function () { ctxLost = true; reportError('canvas', 'main canvas context lost'); });
+cv.addEventListener('contextrestored', function () { ctxLost = false; terrDirty = true; });
 var W = 0, H = 0, DPR = 1;
 function resize() {
-  DPR = Math.min(window.devicePixelRatio || 1, 2);
-  W = window.innerWidth; H = window.innerHeight;
-  cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
+  var nw = window.innerWidth || 1, nh = window.innerHeight || 1;
+  var nd = Math.min(window.devicePixelRatio || 1, SAFE ? 1 : 2);
+  nd = Math.min(nd, 4096 / Math.max(nw, nh), Math.sqrt(8e6 / (nw * nh)));
+  var bw = Math.max(1, Math.floor(nw * nd + 0.5)), bh = Math.max(1, Math.floor(nh * nd + 0.5));
+  W = nw; H = nh; DPR = nd;
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; } // don't reallocate on no-op resizes
   cv.style.width = W + 'px'; cv.style.height = H + 'px';
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   layout();
@@ -163,8 +193,8 @@ function walkable(px, py, margin) {
 }
 
 // region lookup
-var RT = { beach: 0, forest: 1, rocky: 2, pits: 3, cavern: 4, grass: 5 };
-var RT_NAME = ['beach', 'forest', 'rocky', 'pits', 'cavern', 'grass'];
+var RT = { beach: 0, forest: 1, rocky: 2, pits: 3, cavern: 4, grass: 5, desert: 6, tundra: 7, plains: 8, castle: 9 };
+var RT_NAME = ['beach', 'forest', 'rocky', 'pits', 'cavern', 'grass', 'desert', 'tundra', 'plains', 'castle'];
 function regionAt(px, py) {
   var g = map.grid; if (!g) return 5;
   var ix = Math.round((px - g.x0) / g.cell), iy = Math.round((py - g.y0) / g.cell);
@@ -173,10 +203,17 @@ function regionAt(px, py) {
 }
 
 // BFS over a walkable grid; returns list of waypoints from a to b, or null
+// v4.1: cache walkability per map (same results, far less work per search)
+var PATH_DX = [1, -1, 0, 0, 1, 1, -1, -1], PATH_DY = [0, 0, 1, -1, 1, -1, 1, -1];
+var pathCache = null;
 function findPath(a, b, opt) {
   var cell = 0.9, m = 0.95;
   var nx = Math.ceil(map.bx * 2 / cell) + 2, ny = Math.ceil(map.by * 2 / cell) + 2;
   var x0 = -map.bx - cell, y0 = -map.by - cell;
+  if (!pathCache || pathCache.h !== obsHash || pathCache.g !== map.grid || pathCache.pits !== map.pits || pathCache.np !== map.pits.length)
+    pathCache = { h: obsHash, g: map.grid, pits: map.pits, np: map.pits.length, w: new Uint8Array(nx * ny) };
+  var wc = pathCache.w;
+  function wk(ix, iy) { var k = iy * nx + ix, v = wc[k]; if (!v) v = wc[k] = walkable(x0 + ix * cell, y0 + iy * cell, m) ? 1 : 2; return v === 1; }
   function idx(ix, iy) { return iy * nx + ix; }
   function cx(ix) { return x0 + ix * cell; }
   function cy(iy) { return y0 + iy * cell; }
@@ -189,11 +226,11 @@ function findPath(a, b, opt) {
     var c = q[head++], ix = c % nx, iy = (c - ix) / nx;
     if (Math.hypot(cx(ix) - b.x, cy(iy) - b.y) < cell * 1.2) { goal = c; break; }
     for (var d = 0; d < 8; d++) {
-      var ddx = [1, -1, 0, 0, 1, 1, -1, -1][d], ddy = [0, 0, 1, -1, 1, -1, 1, -1][d];
+      var ddx = PATH_DX[d], ddy = PATH_DY[d];
       var jx = ix + ddx, jy = iy + ddy;
       if (jx < 0 || jy < 0 || jx >= nx || jy >= ny || prev[idx(jx, jy)] >= 0) continue;
-      if (!walkable(cx(jx), cy(jy), m)) continue;
-      if (ddx && ddy && (!walkable(cx(ix + ddx), cy(iy), m) || !walkable(cx(ix), cy(iy + ddy), m))) continue;
+      if (!wk(jx, jy)) continue;
+      if (ddx && ddy && (!wk(ix + ddx, iy) || !wk(ix, iy + ddy))) continue;
       prev[idx(jx, jy)] = c; q.push(idx(jx, jy));
     }
   }
@@ -253,80 +290,92 @@ function buildGrid() {
   map.grid = { cell: cell, x0: x0, y0: y0, nx: nx, ny: ny, sd: sd, reg: reg };
 }
 
-// ---------- regions (Voronoi sites) ----------
+// ---------- regions: a few large biome zones with smooth borders ----------
+function shuffle(arr) { for (var i = arr.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)); var t = arr[i]; arr[i] = arr[j]; arr[j] = t; } return arr; }
 function buildRegions(forceCavern) {
   var g = map.grid;
   var sites = [];
-  var nSites = 7 + Math.floor(rnd() * 4);
-  for (var t = 0; t < 400 && sites.length < nSites; t++) {
+  var nSites = 6 + Math.floor(rnd() * 2); // few, large zones
+  var sep = Math.min(map.bx, map.by) * 0.62;
+  for (var t = 0; t < 900 && sites.length < nSites; t++) {
     var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
-    if (coastSD(x, y) < 1.5) continue;
+    if (coastSD(x, y) < 2.0) continue;
     var ok = true;
-    for (var i = 0; i < sites.length; i++) if (Math.hypot(x - sites[i].x, y - sites[i].y) < Math.min(map.bx, map.by) * 0.42) ok = false;
+    for (var i = 0; i < sites.length; i++) if (Math.hypot(x - sites[i].x, y - sites[i].y) < sep) ok = false;
     if (ok) sites.push({ x: x, y: y, cd: coastSD(x, y) });
+    if (t === 450) sep *= 0.8;
   }
-  // types: coastal sites -> beach; interior -> forest / rocky / pits / cavern / grass
-  var interiorTypes = ['forest', 'rocky', 'pits', 'forest', 'rocky', 'pits', 'cavern', 'grass'];
-  var beachN = 0;
-  for (var s = 0; s < sites.length; s++) {
-    if (sites[s].cd < 7.5 && rnd() < 0.85) { sites[s].type = 'beach'; beachN++; }
-  }
-  if (!beachN && sites.length) { var bi = 0; for (var s2 = 1; s2 < sites.length; s2++) if (sites[s2].cd < sites[bi].cd) bi = s2; sites[bi].type = 'beach'; }
-  var hasCav = false;
-  for (var s3 = 0; s3 < sites.length; s3++) {
-    if (sites[s3].type) continue;
-    var ty = interiorTypes[Math.floor(rnd() * interiorTypes.length)];
-    if (ty === 'cavern' && hasCav) ty = 'rocky';
-    if (ty === 'cavern') hasCav = true;
-    sites[s3].type = ty;
-  }
-  if (forceCavern && !hasCav) {
-    var best = -1;
-    for (var s4 = 0; s4 < sites.length; s4++) if (sites[s4].type !== 'beach' && (best < 0 || sites[s4].cd > sites[best].cd)) best = s4;
-    if (best >= 0) { sites[best].type = 'cavern'; hasCav = true; }
+  // biome mix: 2+ large open zones (desert / tundra / plains), plus dense or hazardous zones
+  var openPool = shuffle(['desert', 'tundra', 'plains', 'plains']);
+  var densePool = shuffle(['forest', 'castle', 'cavern', 'forest', 'pits', 'castle', 'cavern']);
+  var types = [openPool[0], openPool[1]];
+  var nd = 2 + Math.floor(rnd() * 2);
+  for (var d = 0; d < nd && types.length < sites.length; d++) types.push(densePool[d]);
+  while (types.length < sites.length) types.push(rnd() < 0.5 ? openPool[2 + Math.floor(rnd() * 2)] : densePool[Math.floor(rnd() * densePool.length)]);
+  shuffle(types);
+  // spread the open zones apart: give open types to the sites farthest from each other when possible
+  for (var s = 0; s < sites.length; s++) sites[s].type = types[s];
+  var oi = []; for (var s2 = 0; s2 < sites.length; s2++) if (isOpenType(sites[s2].type)) oi.push(s2);
+  if (oi.length >= 2) {
+    var bi = oi[0], bj = oi[1], bd = -1;
+    for (var a1 = 0; a1 < sites.length; a1++) for (var a2 = a1 + 1; a2 < sites.length; a2++) {
+      var dd = Math.hypot(sites[a1].x - sites[a2].x, sites[a1].y - sites[a2].y);
+      if (dd > bd) { bd = dd; bi = a1; bj = a2; }
+    }
+    // swap so the two farthest sites are open
+    function swapTo(target, fromList) {
+      if (isOpenType(sites[target].type)) return;
+      for (var q = 0; q < sites.length; q++) if (isOpenType(sites[q].type) && q !== bi && q !== bj) { var tt = sites[q].type; sites[q].type = sites[target].type; sites[target].type = tt; return; }
+      for (var q2 = 0; q2 < sites.length; q2++) if (isOpenType(sites[q2].type) && q2 !== target) { var t2 = sites[q2].type; sites[q2].type = sites[target].type; sites[target].type = t2; return; }
+    }
+    swapTo(bi); swapTo(bj);
   }
   for (var s5 = 0; s5 < sites.length; s5++) sites[s5].ti = RT[sites[s5].type];
   map.regions = sites;
-  map.hasCavern = hasCav;
-  // assign cells: nearest site, with a little noise for organic borders; blend factor to 2nd nearest
+  // assign cells: nearest site, with noise for organic borders; blend factor to 2nd nearest
   g.blend = new Float32Array(g.nx * g.ny);
   g.reg2 = new Uint8Array(g.nx * g.ny);
   var np1 = rnd() * 10, np2 = rnd() * 10;
   for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
     var id = iy * g.nx + ix;
     if (g.sd[id] <= 0) { g.reg[id] = 5; continue; }
-    var px = g.x0 + ix * cell0(g), py = g.y0 + iy * g.cell;
-    var wx = px + 1.6 * Math.sin(py * 0.35 + np1) + 0.8 * Math.sin(py * 0.9 + np2);
-    var wy = py + 1.6 * Math.sin(px * 0.35 + np2) + 0.8 * Math.sin(px * 0.9 + np1);
+    var px = g.x0 + ix * g.cell, py = g.y0 + iy * g.cell;
+    if (g.sd[id] < 3.2) { g.reg[id] = RT.beach; g.reg2[id] = RT.beach; g.blend[id] = 0; continue; } // coastal open band
+    var wx = px + 2.4 * Math.sin(py * 0.22 + np1) + 1.0 * Math.sin(py * 0.6 + np2);
+    var wy = py + 2.4 * Math.sin(px * 0.22 + np2) + 1.0 * Math.sin(px * 0.6 + np1);
     var b1 = 1e9, b2 = 1e9, i1 = 0, i2 = 0;
     for (var k = 0; k < sites.length; k++) {
-      var d = Math.hypot(wx - sites[k].x, wy - sites[k].y);
-      if (d < b1) { b2 = b1; i2 = i1; b1 = d; i1 = k; }
-      else if (d < b2) { b2 = d; i2 = k; }
+      var d2 = Math.hypot(wx - sites[k].x, wy - sites[k].y);
+      if (d2 < b1) { b2 = b1; i2 = i1; b1 = d2; i1 = k; }
+      else if (d2 < b2) { b2 = d2; i2 = k; }
     }
     g.reg[id] = sites[i1].ti; g.reg2[id] = sites[i2].ti;
-    g.blend[id] = clamp(1 - (b2 - b1) / 3.0, 0, 1) * 0.5; // combination blend near borders
+    g.blend[id] = clamp(1 - (b2 - b1) / 4.0, 0, 1) * 0.5;
   }
+  map.hasCavern = sites.some(function (q) { return q.type === 'cavern'; });
+  map.hasCastle = sites.some(function (q) { return q.type === 'castle'; });
 }
+function isOpenType(t) { return t === 'desert' || t === 'tundra' || t === 'plains'; }
 function cell0(g) { return g.cell; }
 
 // ---------- cavern: maze of rock walls with carved corridors ----------
-function buildCavern() {
+function buildCavern(RTK, castle) {
+  RTK = RTK === undefined ? RT.cavern : RTK;
   var g = map.grid;
   // bounding box of cavern cells
   var minx = 1e9, miny = 1e9, maxx = -1e9, maxy = -1e9, cnt = 0;
   for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
     var id = iy * g.nx + ix;
-    if (g.reg[id] === RT.cavern && g.sd[id] > 2.5) { var x = g.x0 + ix * g.cell, y = g.y0 + iy * g.cell; minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y); cnt++; }
+    if (g.reg[id] === RTK && g.sd[id] > 2.5) { var x = g.x0 + ix * g.cell, y = g.y0 + iy * g.cell; minx = Math.min(minx, x); maxx = Math.max(maxx, x); miny = Math.min(miny, y); maxy = Math.max(maxy, y); cnt++; }
   }
   if (cnt < 60) return false;
-  var P = 4.6, T = 0.6; // pitch, wall half-thickness; corridor ~3.4 wide
+  var P = castle ? 6.4 : 4.6, T = castle ? 0.5 : 0.6; // pitch, wall half-thickness; corridor ~3.4 wide, castle rooms ~5.4
   var nx = Math.floor((maxx - minx) / P), ny = Math.floor((maxy - miny) / P);
   if (nx < 2 || ny < 2) return false;
   var inC = [];
   for (var j = 0; j < ny; j++) for (var i = 0; i < nx; i++) {
     var cx = minx + (i + 0.5) * P, cy = miny + (j + 0.5) * P;
-    inC.push(regionAt(cx, cy) === RT.cavern && coastSD(cx, cy) > 3.0);
+    inC.push(regionAt(cx, cy) === RTK && coastSD(cx, cy) > 3.0);
   }
   function at(i, j) { return j * nx + i; }
   // maze via randomized DFS over cavern cells
@@ -351,15 +400,15 @@ function buildCavern() {
   }
   if (cells < 6) return false;
   // a few loops so it isn't a pure dead-end maze
-  for (var l = 0; l < cells * 0.18; l++) {
+  for (var l = 0; l < cells * (castle ? 0.45 : 0.18); l++) { // castle: more walls removed -> rooms and loops
     var li = Math.floor(rnd() * nx), lj = Math.floor(rnd() * ny), lc = at(li, lj);
     if (!inC[lc]) continue;
     if (rnd() < 0.5 && li + 1 < nx && inC[at(li + 1, lj)]) openR[lc] = 1;
     else if (lj + 1 < ny && inC[at(li, lj + 1)]) openD[lc] = 1;
   }
   var walls = [];
-  function wallV(x, y0, y1) { walls.push({ kind: 'wall', x: x, y: (y0 + y1) / 2, hw: (y1 - y0) / 2 + T, hh: T, a: Math.PI / 2, cav: true }); }
-  function wallH(y, x0, x1) { walls.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2 + T, hh: T, a: 0, cav: true }); }
+  function wallV(x, y0, y1) { walls.push({ kind: 'wall', x: x, y: (y0 + y1) / 2, hw: (y1 - y0) / 2 + T, hh: T, a: Math.PI / 2, cav: true, castle: !!castle }); }
+  function wallH(y, x0, x1) { walls.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2 + T, hh: T, a: 0, cav: true, castle: !!castle }); }
   var entr = [];
   for (var jj = 0; jj < ny; jj++) for (var ii = 0; ii < nx; ii++) {
     var id2 = at(ii, jj); if (!inC[id2]) continue;
@@ -405,7 +454,7 @@ function genMap(s) {
   map.seed = seed;
   // v2 arena area = 4 screen areas; island ~3x that
   map.v2Area = Math.PI * (W / S0) * (H / S0);
-  var target = map.v2Area * 3;
+  var target = map.v2Area * 3 * 2; // v4: twice the v3 island area
   var c = makeCoast(target);
   map.coast = c.pts; map.bx = c.bx; map.by = c.by; map.rx = c.bx; map.ry = c.by;
   map.area = polyArea(c.pts);
@@ -419,10 +468,10 @@ function genMap(s) {
     var bestPair = null, bestD = -1;
     for (var t = 0; t < 600; t++) {
       var x1 = rr(-map.bx, map.bx), y1 = rr(-map.by, map.by);
-      if (coastSD(x1, y1) < 4 || regionAt(x1, y1) === RT.cavern) continue;
+      if (coastSD(x1, y1) < 4 || regionAt(x1, y1) === RT.cavern || regionAt(x1, y1) === RT.castle) continue;
       for (var t2 = 0; t2 < 3; t2++) {
         var x2 = rr(-map.bx, map.bx), y2 = rr(-map.by, map.by);
-        if (coastSD(x2, y2) < 4 || regionAt(x2, y2) === RT.cavern) continue;
+        if (coastSD(x2, y2) < 4 || regionAt(x2, y2) === RT.cavern || regionAt(x2, y2) === RT.castle) continue;
         var d = Math.hypot(x1 - x2, y1 - y2);
         // prefer separation along the long screen axis
         var along = horiz ? Math.abs(x1 - x2) : Math.abs(y1 - y2);
@@ -436,40 +485,51 @@ function genMap(s) {
     var sp = [sA, sB];
     var g = map.grid;
     // cavern walls
-    map.hasCavernBuilt = map.hasCavern ? buildCavern() : false;
+    map.hasCavernBuilt = map.hasCavern ? buildCavern(RT.cavern, false) : false;
+    map.hasCastleBuilt = map.hasCastle ? buildCavern(RT.castle, true) : false;
     buildObsHash();
-    // scatter contents by region over land grid samples
+    // scatter contents by biome: open biomes stay nearly empty, dense ones get crowded
     var step = 2.2;
     for (var y = -map.by; y < map.by; y += step) for (var x = -map.bx; x < map.bx; x += step) {
       var px = x + rr(0, step), py = y + rr(0, step);
       var cd = coastSD(px, py);
       if (cd < 1.2) continue;
       var rg = regionAt(px, py);
-      if (rg === RT.cavern) continue;
+      if (rg === RT.cavern || rg === RT.castle) continue;
       if (!clearOfSpawns(px, py, 0, sp, 4.5)) continue;
       var r = rnd();
       if (rg === RT.forest) {
-        if (r < 0.62) addCircle('tree', px, py, rr(0.75, 1.25), sp);
-      } else if (rg === RT.rocky) {
-        if (r < 0.42) addCircle('rock', px, py, rr(0.6, 2.4), sp);
+        if (r < 0.8) addCircle('tree', px, py, rr(0.8, 1.35), sp);
       } else if (rg === RT.pits) {
-        if (r < 0.2) addPit(px, py, rr(1.4, 3.0), false, sp);
+        if (r < 0.22) addPit(px, py, rr(1.4, 3.0), false, sp);
         else if (r < 0.3) addCircle('rock', px, py, rr(0.7, 1.5), sp);
       } else if (rg === RT.beach) {
-        if (r < 0.05) addCircle('rock', px, py, rr(0.6, 1.2), sp);
+        if (r < 0.02) addCircle('rock', px, py, rr(0.6, 1.2), sp);
+      } else if (rg === RT.desert) {
+        if (r < 0.012) addCircle('rock', px, py, rr(0.7, 1.5), sp);
+        else if (r < 0.02) addDune(px, py, sp);
+      } else if (rg === RT.tundra) {
+        if (r < 0.018) addCircle('rock', px, py, rr(0.6, 1.4), sp);
+      } else if (rg === RT.plains || rg === RT.grass) {
+        if (r < 0.05) { // small cluster
+          var nc = 2 + Math.floor(rnd() * 3);
+          for (var c = 0; c < nc; c++) {
+            var cx2 = px + rr(-2.2, 2.2), cy2 = py + rr(-2.2, 2.2);
+            if (regionAt(cx2, cy2) !== rg) continue;
+            if (rnd() < 0.45) addCircle('tree', cx2, cy2, rr(0.7, 1.1), sp); else addCircle('rock', cx2, cy2, rr(0.6, 1.3), sp);
+          }
+        }
       } else {
-        if (r < 0.08) addCircle('rock', px, py, rr(0.7, 1.6), sp);
-        else if (r < 0.13) addCircle('tree', px, py, rr(0.8, 1.2), sp);
+        if (r < 0.05) addCircle('rock', px, py, rr(0.7, 1.6), sp);
       }
     }
-    // lava pits: some maps
+    // lava: occasional, only inside the pit-field zone
     map.hasLava = false;
-    if (rnd() < 0.65) {
+    if (rnd() < 0.6) {
       var nl = 1 + Math.floor(rnd() * 3);
-      for (var l = 0; l < nl; l++) for (var lt = 0; lt < 40; lt++) {
+      for (var l = 0; l < nl; l++) for (var lt = 0; lt < 60; lt++) {
         var lx = rr(-map.bx, map.bx), ly = rr(-map.by, map.by);
-        var lr = regionAt(lx, ly);
-        if (coastSD(lx, ly) < 4 || lr === RT.cavern || lr === RT.beach) continue;
+        if (coastSD(lx, ly) < 4 || regionAt(lx, ly) !== RT.pits) continue;
         if (addPit(lx, ly, rr(1.3, 2.4), true, sp)) { map.hasLava = true; break; }
       }
     }
@@ -482,7 +542,8 @@ function genMap(s) {
   map.spawns = [sA, sB];
   placeDiscs();
   buildTerrain();
-  buildRadar();
+  if (SHOW_RADAR) buildRadar(); // radar kept but not built while hidden
+  placeV4();
 }
 function addCircle(kind, x, y, r, sp) {
   if (coastSD(x, y) < r + 1.0) return false;
@@ -490,6 +551,14 @@ function addCircle(kind, x, y, r, sp) {
   if (inPit(x, y, r + 1.0) || inLava(x, y, r + 1.0)) return false;
   if (inObs(x, y, r + (kind === 'tree' ? 0.9 : 0.7))) return false;
   map.obs.push({ kind: kind, x: x, y: y, r: r });
+  buildObsHash();
+  return true;
+}
+function addDune(x, y, sp) {
+  if (coastSD(x, y) < 4 || !clearOfSpawns(x, y, 3, sp, 3.5)) return false;
+  var len = rr(2.5, 5), a = rnd() * Math.PI;
+  if (inObs(x, y, len + 1)) return false;
+  map.obs.push({ kind: 'wall', x: x, y: y, hw: len, hh: rr(0.6, 0.9), a: a, dune: true });
   buildObsHash();
   return true;
 }
@@ -515,7 +584,8 @@ function placeDiscs() {
     var rg = regionAt(x, y);
     var score = ds * 0.05 + rnd() * 2;
     if (rg === RT.forest) score += 4;
-    if (rg === RT.cavern) score += 4;
+    if (rg === RT.cavern || rg === RT.castle) score += 4;
+    if (rg === RT.desert || rg === RT.tundra || rg === RT.plains) score -= 1.5;
     var cd = coastSD(x, y);
     if (cd < 5) score += 2.5; // tucked near the coast / corners
     if (rg === RT.beach) score -= 2;
@@ -526,22 +596,76 @@ function placeDiscs() {
     var c = cands[i], ok = true;
     for (var j = 0; j < map.discs.length; j++) if (Math.hypot(c.x - map.discs[j].x, c.y - map.discs[j].y) < 14) ok = false;
     if (ok && !pathExists(map.spawns[0], c)) ok = false;
-    if (ok) map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25 });
+    if (ok) map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, col: PORTAL_COLS[map.discs.length % PORTAL_COLS.length], portal: null });
   }
 }
 
 // ---------- cached terrain ----------
-var REG_COL = [[196, 178, 124], [58, 88, 46], [118, 112, 100], [100, 104, 60], [44, 42, 40], [104, 110, 64]];
+var REG_COL = [[214, 196, 140], [46, 76, 38], [118, 112, 100], [100, 104, 60], [44, 42, 40], [104, 110, 64], [222, 196, 128], [214, 222, 226], [128, 146, 74], [120, 116, 110]];
+var TERR_MAX_SIDE = 2048, TERR_MAX_AREA = 3e6, TERR_TILE = 512, TERR_PAD = 2;
+var colCache = {};
+function colStr(c) { return colCache[c] || (colCache[c] = 'rgb(' + (c >> 16) + ',' + ((c >> 8) & 255) + ',' + (c & 255) + ')'); }
+function freeTerrain() {
+  if (!map.terr || !map.terr.tiles) return;
+  for (var i = 0; i < map.terr.tiles.length; i++) { var c = map.terr.tiles[i].c; c.width = 0; c.height = 0; }
+  map.terr = null;
+}
 function buildTerrain() {
+  freeTerrain();
+  terrDirty = false;
   var g = map.grid;
-  var ppu = 7;
   var wW = (g.nx - 1) * g.cell, wH = (g.ny - 1) * g.cell;
-  var tc = document.createElement('canvas');
-  tc.width = Math.ceil(wW * ppu); tc.height = Math.ceil(wH * ppu);
-  var t = tc.getContext('2d');
-  t.scale(ppu, ppu); t.translate(-g.x0, -g.y0);
+  // never scaled by DPR; capped in size and stored as small tiles
+  var ppu = Math.min(7, TERR_MAX_SIDE / Math.max(wW, wH), Math.sqrt(TERR_MAX_AREA / (wW * wH)));
+  var tw = Math.max(1, Math.ceil(wW * ppu - 1e-6)), th = Math.max(1, Math.ceil(wH * ppu - 1e-6));
+  var cols = new Int32Array(g.nx * g.ny);
+  for (var id = 0; id < cols.length; id++) {
+    var sd = g.sd[id];
+    if (sd <= 0.3) { cols[id] = -1; continue; }
+    var c1 = REG_COL[g.reg[id]] || REG_COL[5], c2 = REG_COL[g.reg2[id]] || c1, b = g.blend[id];
+    var wet = sd < 1.0 ? 0.35 : 0; // wet sand right at the coast
+    var rr0 = c1[0] * (1 - b) + c2[0] * b, gg = c1[1] * (1 - b) + c2[1] * b, bb = c1[2] * (1 - b) + c2[2] * b;
+    rr0 = rr0 * (1 - wet) + 150 * wet; gg = gg * (1 - wet) + 160 * wet; bb = bb * (1 - wet) + 130 * wet;
+    cols[id] = (Math.round(rr0) << 16) | (Math.round(gg) << 8) | Math.round(bb);
+  }
+  var nX = Math.ceil(tw / TERR_TILE), nY = Math.ceil(th / TERR_TILE);
+  var stepX = Math.ceil(tw / nX), stepY = Math.ceil(th / nY);
+  var tiles = [];
+  for (var ty = 0; ty < th; ty += stepY) for (var tx = 0; tx < tw; tx += stepX) {
+    var w = Math.min(stepX, tw - tx), h = Math.min(stepY, th - ty);
+    var tc = document.createElement('canvas');
+    tc.width = w + TERR_PAD * 2; tc.height = h + TERR_PAD * 2;
+    // bake on the CPU: tens of thousands of clipped fills stay off the phone GPU
+    var t = tc.getContext('2d', { alpha: false, willReadFrequently: true });
+    if (!t) throw new Error('could not create terrain canvas');
+    tc.addEventListener('contextlost', function () { terrDirty = true; });
+    tc.addEventListener('contextrestored', function () { terrDirty = true; });
+    t.setTransform(ppu, 0, 0, ppu, TERR_PAD - tx - g.x0 * ppu, TERR_PAD - ty - g.y0 * ppu);
+    var bx0 = g.x0 + (tx - TERR_PAD) / ppu, by0 = g.y0 + (ty - TERR_PAD) / ppu;
+    paintTerrain(t, g, ppu, cols, bx0, by0, bx0 + tc.width / ppu, by0 + tc.height / ppu);
+    tiles.push({ c: tc, x: tx, y: ty, w: w, h: h });
+  }
+  map.terr = { tiles: tiles, width: tw, height: th, ppu: ppu, x0: g.x0, y0: g.y0 };
+}
+function drawTerrain(T) {
+  // only the visible part of each visible tile, so no draw is far larger than the screen
+  var ppu = T.ppu, hw = W / 2 / cam.zoom, hh = H / 2 / cam.zoom;
+  var vx0 = Math.floor((cam.x - hw - T.x0) * ppu) - 1, vy0 = Math.floor((cam.y - hh - T.y0) * ppu) - 1;
+  var vx1 = Math.ceil((cam.x + hw - T.x0) * ppu) + 1, vy1 = Math.ceil((cam.y + hh - T.y0) * ppu) + 1;
+  for (var i = 0; i < T.tiles.length; i++) {
+    var q = T.tiles[i];
+    // 1px overlap into the next tile hides seams
+    var ex = q.x + q.w < T.width ? 1 : 0, ey = q.y + q.h < T.height ? 1 : 0;
+    var x0 = Math.max(q.x, vx0), y0 = Math.max(q.y, vy0);
+    var x1 = Math.min(q.x + q.w + ex, vx1), y1 = Math.min(q.y + q.h + ey, vy1);
+    if (x1 <= x0 || y1 <= y0) continue;
+    ctx.drawImage(q.c, x0 - q.x + TERR_PAD, y0 - q.y + TERR_PAD, x1 - x0, y1 - y0, T.x0 + x0 / ppu, T.y0 + y0 / ppu, (x1 - x0) / ppu, (y1 - y0) / ppu);
+  }
+}
+function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
+  function offTile(x, y, r) { return x + r < bx0 || x - r > bx1 || y + r < by0 || y - r > by1; }
   // deep water base
-  t.fillStyle = '#123040'; t.fillRect(g.x0, g.y0, wW, wH);
+  t.fillStyle = '#123040'; t.fillRect(bx0 - 1, by0 - 1, bx1 - bx0 + 2, by1 - by0 + 2);
   function coastPath() { t.beginPath(); for (var i = 0; i < map.coast.length; i++) { var p = map.coast[i]; if (i === 0) t.moveTo(p.x, p.y); else t.lineTo(p.x, p.y); } t.closePath(); }
   // smooth surf band: outer edge, mid, inner
   t.lineJoin = 'round';
@@ -550,21 +674,22 @@ function buildTerrain() {
   coastPath(); t.strokeStyle = '#5a96a4'; t.lineWidth = SURF * 0.5; t.stroke();
   coastPath(); t.fillStyle = '#686e40'; t.fill();
   t.save(); coastPath(); t.clip();
-  // cells: surf band + region tints with blend
+  // cells: region tints with blend, precomputed once and merged into same-colour runs
   var cs = g.cell + 0.02;
-  for (var iy = 0; iy < g.ny; iy++) for (var ix = 0; ix < g.nx; ix++) {
-    var id = iy * g.nx + ix, sd = g.sd[id];
-    var x = g.x0 + ix * g.cell - g.cell / 2, y = g.y0 + iy * g.cell - g.cell / 2;
-    if (sd <= 0.3) continue;
-    {
-      var c1 = REG_COL[g.reg[id]], c2 = REG_COL[g.reg2[id]], b = g.blend[id];
-      // wet sand right at the coast
-      var wet = sd < 1.0 ? 0.35 : 0;
-      var rr0 = c1[0] * (1 - b) + c2[0] * b, gg = c1[1] * (1 - b) + c2[1] * b, bb = c1[2] * (1 - b) + c2[2] * b;
-      rr0 = rr0 * (1 - wet) + 150 * wet; gg = gg * (1 - wet) + 160 * wet; bb = bb * (1 - wet) + 130 * wet;
-      t.fillStyle = 'rgb(' + Math.round(rr0) + ',' + Math.round(gg) + ',' + Math.round(bb) + ')';
+  var iyA = Math.max(0, Math.floor((by0 - g.y0) / g.cell) - 1), iyB = Math.min(g.ny - 1, Math.ceil((by1 - g.y0) / g.cell) + 1);
+  var ixA = Math.max(0, Math.floor((bx0 - g.x0) / g.cell) - 1), ixB = Math.min(g.nx - 1, Math.ceil((bx1 - g.x0) / g.cell) + 1);
+  for (var iy = iyA; iy <= iyB; iy++) {
+    var y = g.y0 + iy * g.cell - g.cell / 2;
+    var ix = ixA;
+    while (ix <= ixB) {
+      var col = cols[iy * g.nx + ix];
+      if (col < 0) { ix++; continue; }
+      var ie = ix + 1;
+      while (ie <= ixB && cols[iy * g.nx + ie] === col) ie++;
+      t.fillStyle = colStr(col);
+      t.fillRect(g.x0 + ix * g.cell - g.cell / 2, y, (ie - ix - 1) * g.cell + cs, cs);
+      ix = ie;
     }
-    t.fillRect(x, y, cs, cs);
   }
   t.restore();
   // coastline outline
@@ -575,13 +700,14 @@ function buildTerrain() {
   t.closePath(); t.clip();
   t.strokeStyle = 'rgba(20,30,15,0.10)'; t.lineWidth = 1 / ppu;
   t.beginPath();
-  for (var gx = -map.bx; gx < map.bx; gx += 1.5) { t.moveTo(gx, -map.by); t.lineTo(gx, map.by); }
-  for (var gy = -map.by; gy < map.by; gy += 1.5) { t.moveTo(-map.bx, gy); t.lineTo(map.bx, gy); }
+  for (var gx = -map.bx; gx < map.bx; gx += 1.5) { if (gx < bx0 - 1 || gx > bx1 + 1) continue; t.moveTo(gx, -map.by); t.lineTo(gx, map.by); }
+  for (var gy = -map.by; gy < map.by; gy += 1.5) { if (gy < by0 - 1 || gy > by1 + 1) continue; t.moveTo(-map.bx, gy); t.lineTo(map.bx, gy); }
   t.stroke();
   t.restore();
   // pits and lava
   for (var pi = 0; pi < map.pits.length; pi++) {
     var pt = map.pits[pi];
+    if (offTile(pt.x, pt.y, pt.r * 1.5 + 1)) continue;
     t.beginPath(); for (var a = 0; a < pt.pts.length; a++) { if (a === 0) t.moveTo(pt.pts[a].x, pt.pts[a].y); else t.lineTo(pt.pts[a].x, pt.pts[a].y); } t.closePath();
     if (pt.lava) {
       t.fillStyle = 'rgba(255,120,30,0.35)'; t.fill();
@@ -601,10 +727,12 @@ function buildTerrain() {
   // obstacles
   for (var k2 = 0; k2 < map.obs.length; k2++) {
     var o = map.obs[k2];
+    if (offTile(o.x, o.y, obsRadius(o) * 1.2 + 1)) continue;
     if (o.kind === 'wall') {
       t.save(); t.translate(o.x, o.y); t.rotate(o.a);
-      t.fillStyle = o.cav ? '#5a5248' : '#5d564b'; t.strokeStyle = '#221e1a'; t.lineWidth = 2 / ppu;
+      t.fillStyle = o.dune ? '#c9a866' : o.castle ? '#8d8880' : o.cav ? '#5a5248' : '#5d564b'; t.strokeStyle = o.dune ? '#a98a4e' : '#221e1a'; t.lineWidth = 2 / ppu;
       t.fillRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2); t.strokeRect(-o.hw, -o.hh, o.hw * 2, o.hh * 2);
+      if (o.castle) { t.strokeStyle = 'rgba(40,38,36,0.45)'; t.lineWidth = 1 / ppu; for (var bs = -o.hw + 1.2; bs < o.hw; bs += 1.2) { t.beginPath(); t.moveTo(bs, -o.hh); t.lineTo(bs, o.hh); t.stroke(); } }
       t.restore();
     } else if (o.kind === 'tree') {
       t.beginPath(); t.arc(o.x + 0.2, o.y + 0.25, o.r * 1.15, 0, Math.PI * 2); t.fillStyle = 'rgba(0,0,0,0.28)'; t.fill();
@@ -617,7 +745,6 @@ function buildTerrain() {
       if (o.r > 1.6) { t.beginPath(); t.arc(o.x, o.y, o.r * 0.6, 0, Math.PI * 2); t.strokeStyle = '#5a554c'; t.stroke(); }
     }
   }
-  map.terr = { c: tc, ppu: ppu, x0: g.x0, y0: g.y0 };
 }
 function buildRadar() {
   var g = map.grid;
@@ -641,9 +768,112 @@ function buildRadar() {
   map.radar = { c: rc, ppu: ppu, x0: g.x0, y0: g.y0 };
 }
 
+
+// ---------- v4: portals (escape) and heal pickups ----------
+var PORTAL_COLS = ['#ff4fd8', '#b07cff', '#ffd23c', '#7dff5a'];
+var msgs = [];
+function say(text, dur) { msgs.push({ text: text, t: 0, dur: dur || 2.6 }); }
+function freeSpotNear(x, y, m) {
+  if (walkable(x, y, m)) return { x: x, y: y };
+  for (var r = 1; r <= 6; r += 1) for (var k = 0; k < 12; k++) {
+    var a = k / 12 * Math.PI * 2, px = x + Math.cos(a) * r, py = y + Math.sin(a) * r;
+    if (walkable(px, py, m)) return { x: px, y: py };
+  }
+  return null;
+}
+function placeV4() {
+  map.heals = []; map.portals = []; msgs = [];
+  var sp = map.spawns;
+  // heals: 2-3, hidden or varied spots, away from spawns
+  var nh = 2 + (rnd() < 0.5 ? 1 : 0);
+  var hc = [];
+  for (var t = 0; t < 700; t++) {
+    var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
+    if (!walkable(x, y, 1.2)) continue;
+    if (Math.min(Math.hypot(x - sp[0].x, y - sp[0].y), Math.hypot(x - sp[1].x, y - sp[1].y)) < 10) continue;
+    var rg = regionAt(x, y), sc = rnd() * 3;
+    if (rg === RT.forest || rg === RT.cavern || rg === RT.castle) sc += 3;
+    if (coastSD(x, y) < 5) sc += 1.5;
+    hc.push({ x: x, y: y, sc: sc });
+  }
+  hc.sort(function (a, b) { return b.sc - a.sc; });
+  for (var i = 0; i < hc.length && map.heals.length < nh; i++) {
+    var c = hc[i], ok = true;
+    for (var j = 0; j < map.heals.length; j++) if (Math.hypot(c.x - map.heals[j].x, c.y - map.heals[j].y) < 18) ok = false;
+    for (var d0 = 0; d0 < map.discs.length; d0++) if (Math.hypot(c.x - map.discs[d0].x, c.y - map.discs[d0].y) < 6) ok = false;
+    if (ok && !pathExists(sp[0], c)) ok = false;
+    if (ok) map.heals.push({ x: c.x, y: c.y, used: false });
+  }
+  // portal sites: precomputed per disc, hidden until that disc is first mounted
+  for (var di = 0; di < map.discs.length; di++) {
+    var d = map.discs[di], dr = regionAt(d.x, d.y);
+    var pc = [], best = null;
+    for (var t2 = 0; t2 < 700; t2++) {
+      var px = rr(-map.bx, map.bx), py = rr(-map.by, map.by);
+      if (!walkable(px, py, 2.0)) continue;
+      var ddisc = Math.hypot(px - d.x, py - d.y);
+      if (ddisc < 28) continue;
+      var pr = regionAt(px, py);
+      var s2 = ddisc * 0.08 + rnd() * 3;
+      if (pr !== dr) s2 += 5; // preferably another biome
+      if (pr === RT.forest || pr === RT.cavern || pr === RT.castle) s2 += 2;
+      var clash = false;
+      for (var q = 0; q < map.discs.length; q++) if (Math.hypot(px - map.discs[q].x, py - map.discs[q].y) < 10) clash = true;
+      for (var q2 = 0; q2 < map.heals.length; q2++) if (Math.hypot(px - map.heals[q2].x, py - map.heals[q2].y) < 5) clash = true;
+      for (var q3 = 0; q3 < map.portals.length; q3++) if (Math.hypot(px - map.portals[q3].x, py - map.portals[q3].y) < 14) clash = true;
+      for (var q4 = 0; q4 < sp.length; q4++) if (Math.hypot(px - sp[q4].x, py - sp[q4].y) < 8) clash = true;
+      if (clash) continue;
+      pc.push({ x: px, y: py, s: s2 });
+    }
+    pc.sort(function (a, b) { return b.s - a.s; });
+    for (var k2 = 0; k2 < pc.length; k2++) { if (pathExists(d, pc[k2])) { best = pc[k2]; break; } }
+    if (!best) best = pc[0] || freeSpotNear(sp[0].x, sp[0].y, 2) || { x: sp[0].x, y: sp[0].y };
+    var po = { x: best.x, y: best.y, disc: d, col: d.col, open: false, seen: false, r: 1.9 };
+    d.portal = po; map.portals.push(po);
+  }
+}
+function openPortalFor(d) {
+  if (!d || !d.portal || d.portal.open) return;
+  d.portal.open = true;
+  say('A PORTAL HAS OPENED', 2.8);
+}
+function checkPortalAndHeal(f) {
+  if (f.falling || !f.alive || round.over) return;
+  // heals
+  for (var i = 0; i < map.heals.length; i++) {
+    var h = map.heals[i];
+    if (h.used) continue;
+    if (Math.hypot(f.x - h.x, f.y - h.y) < 1.6) {
+      if (!f.armR || !f.armL || f.torso > 0) {
+        h.used = true;
+        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0;
+        if (f.ai) f.ai.flee = false;
+        rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
+        say(f.isAI ? 'AI FOUND A HEAL' : 'HEALED', 1.8);
+      }
+    }
+  }
+  // portals: only a disc rider can escape
+  if (!f.disc) return;
+  var po = f.disc.portal;
+  if (po && po.open && Math.hypot(f.x - po.x, f.y - po.y) < po.r + 0.4) {
+    if (f.isAI) { score.escA++; endRound('ea', 'AI ESCAPED'); }
+    else { score.escP++; endRound('ep', 'YOU ESCAPED'); }
+    f.escaped = true;
+  }
+}
+function updatePortalSeen() {
+  for (var i = 0; i < map.portals.length; i++) {
+    var po = map.portals[i];
+    if (!po.open || po.seen) continue;
+    var s = w2s(po.x, po.y);
+    if (s.x > -10 && s.x < W + 10 && s.y > -10 && s.y < H + 10) po.seen = true;
+  }
+}
+
 // ---------- fighters ----------
 var P, A, parts = [], splashes = [];
-var score = { p: 0, a: 0 };
+var score = { p: 0, a: 0, escP: 0, escA: 0 };
 var round = { over: false, text: '', t: 0, winner: null };
 var simTime = 0;
 
@@ -731,8 +961,8 @@ cv.addEventListener('pointerup', pointerUp);
 cv.addEventListener('pointercancel', pointerUp);
 cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
-window.addEventListener('keydown', function (e) { keys[e.key.toLowerCase()] = true; if (e.key === 'Shift') e.preventDefault(); if (e.key.toLowerCase() === 'e' || e.key === ' ') { e.preventDefault(); if (!e.repeat) requestDismount(P); } });
-window.addEventListener('keyup', function (e) { keys[e.key.toLowerCase()] = false; });
+window.addEventListener('keydown', function (e) { if (!e.key) return; keys[e.key.toLowerCase()] = true; if (e.key === 'Shift') e.preventDefault(); if (e.key.toLowerCase() === 'e' || e.key === ' ') { e.preventDefault(); if (!e.repeat) requestDismount(P); } });
+window.addEventListener('keyup', function (e) { if (!e.key) return; keys[e.key.toLowerCase()] = false; });
 window.addEventListener('blur', function () { keys = {}; sticks.L = sticks.R = null; shieldPtrs = {}; shieldHeld = false; rmb = false; });
 
 function bindBtn(id, fn) {
@@ -740,10 +970,10 @@ function bindBtn(id, fn) {
   b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
   b.addEventListener('click', function (e) { e.preventDefault(); });
 }
-bindBtn('reset', function () { score.p = 0; score.a = 0; startRound(randomSeed()); });
-bindBtn('newmap', function () { startRound(randomSeed()); });
+bindBtn('reset', function () { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; boot(randomSeed()); });
+bindBtn('newmap', function () { boot(randomSeed()); });
 
-function nextRound() { startRound(randomSeed()); }
+function nextRound() { boot(randomSeed()); }
 
 function stickVec(st) {
   if (!st) return { x: 0, y: 0, m: 0 };
@@ -776,6 +1006,7 @@ function mountDisc(f, d) {
   d.vx = f.vx * 0.6; d.vy = f.vy * 0.6;
   f.x = d.x; f.y = d.y;
   stats.mounts++;
+  openPortalFor(d);
 }
 function dismount(f, thrown) {
   var d = f.disc; if (!d) return;
@@ -878,10 +1109,10 @@ function pollGamepad() {
   if (dis && !gp.prevDis) requestDismount(P);
   gp.prevDis = dis;
   var nm = btn(9); // Options / Start
-  if (nm && !gp.prevNew) startRound(randomSeed());
+  if (nm && !gp.prevNew) boot(randomSeed());
   gp.prevNew = nm;
   var rs = btn(8); // Share / Create
-  if (rs && !gp.prevReset) { score.p = 0; score.a = 0; startRound(randomSeed()); }
+  if (rs && !gp.prevReset) { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; boot(randomSeed()); }
   gp.prevReset = rs;
 }
 
@@ -1129,7 +1360,7 @@ function aiThink(f, o, dt) {
       }
       if (bestD) {
         var dP = Math.hypot(bestD.x - o.x, bestD.y - o.y);
-        if (fleeing && bestS < 40 && (dP > bestS * 0.6 || bestS < 8)) ai.discGoal = bestD;
+        if (fleeing && bestS < 75 && (dP > bestS * 0.6 || bestS < 8)) ai.discGoal = bestD;
         else if (!fleeing && bestS < 16 && dist > 9 && bestS < dist * 0.7 && ai.wantDisc !== false) {
           if (ai.wantDisc === undefined) ai.wantDisc = Math.random() < 0.6;
           if (ai.wantDisc) ai.discGoal = bestD;
@@ -1138,8 +1369,24 @@ function aiThink(f, o, dt) {
     }
   }
   if (ai.discGoal && (ai.discGoal.rider || f.disc)) ai.discGoal = null;
+  // v4: crippled AI heads for its portal on a disc, or a known heal if that's closer
+  var escGoal = null;
+  if (fleeing && !f.armR) {
+    if (f.disc && f.disc.portal && f.disc.portal.open) escGoal = f.disc.portal;
+    else if (!f.disc) {
+      var hd = ai.discGoal ? Math.hypot(ai.discGoal.x - f.x, ai.discGoal.y - f.y) : 1e9;
+      for (var hi = 0; hi < map.heals.length; hi++) {
+        var hh = map.heals[hi]; if (hh.used) continue;
+        var dh = Math.hypot(hh.x - f.x, hh.y - f.y);
+        if (!hh.known && dh < 22) hh.known = true; // discovered by coming near
+        if (hh.known && dh < hd && dh < 30) { escGoal = hh; hd = dh; }
+      }
+    }
+  }
   var goal = o;
-  if (ai.discGoal) goal = ai.discGoal;
+  if (escGoal) goal = escGoal;
+  if (ai.discGoal && !escGoal) goal = ai.discGoal;
+  else if (escGoal) { /* keep escape goal */ }
   else if (fleeing) {
     // run away: pick a point opposite the player, biased along the coast-safe direction
     var ax = f.x - o.x, ay = f.y - o.y, al = Math.hypot(ax, ay) || 1;
@@ -1149,10 +1396,10 @@ function aiThink(f, o, dt) {
   }
   var gdist = Math.hypot(goal.x - f.x, goal.y - f.y);
   // far away: follow a walkable path around pits and obstacles
-  if (f.disc) { dx = goal.x - f.x; dy = goal.y - f.y; }
+  if (f.disc && !(escGoal && escGoal === goal)) { dx = goal.x - f.x; dy = goal.y - f.y; }
   else if ((gdist > 5.5 || goal !== o) && f.knockT <= 0) {
     ai.pathT = (ai.pathT || 0) - dt;
-    if (ai.pathT <= 0 || !ai.path || ai.pathGoal !== goal) { ai.path = findPath(f, goal); ai.pathT = goal === o ? 0.5 : 0.8; ai.pathGoal = goal; }
+    if (ai.pathT <= 0 || ai.pathGoal !== goal) { ai.path = findPath(f, goal); ai.pathT = goal === o ? 0.5 : 0.8; ai.pathGoal = goal; }
     dx = goal.x - f.x; dy = goal.y - f.y;
     if (ai.path && ai.path.length) {
       var wp = ai.path[0];
@@ -1186,7 +1433,7 @@ function aiThink(f, o, dt) {
       for (var pr = 1.5; pr <= 3 + sp0 * 0.35; pr += 1.0) {
         if (inObs(f.x + hx * pr, f.y + hy * pr, 1.1)) { mx = mx - hx * 1.5 + px * 0.8; my = my - hy * 1.5 + py * 0.8; break; }
       }
-    } else if (ai.discGoal) {
+    } else if (ai.discGoal || escGoal) {
       mx = ux; my = uy;
     } else if (fleeing) {
       mx = ux; my = uy;
@@ -1252,6 +1499,7 @@ function stepFighter(f, dt) {
     // disc: much faster top speed, slower to accelerate, drifts in turns
     var d = f.disc;
     var DACC = 15, DMAX = 6.2 * 2.75, DFR = 0.75;
+    if (regionAt(f.x, f.y) === RT.tundra) DFR = 0.5;
     d.vx += mv.x * DACC * dt; d.vy += mv.y * DACC * dt;
     var dfr = Math.exp(-(f.knockT > 0 ? 0.5 : DFR * (mv.m > 0 ? 0.35 : 1)) * dt);
     d.vx *= dfr; d.vy *= dfr;
@@ -1265,6 +1513,8 @@ function stepFighter(f, dt) {
   } else {
     var surf = inSurf(f.x, f.y);
     if (surf) { ACC *= 0.5; MAXV *= 0.5; }
+    var icy = !surf && regionAt(f.x, f.y) === RT.tundra;
+    if (icy) FR = 3.0; // tundra: a bit more slide
     f.vx += mv.x * ACC * dt; f.vy += mv.y * ACC * dt;
     var frRate = f.knockT > 0 ? 1.6 : FR * (mv.m > 0 ? 0.45 : 1);
     if (surf) frRate += 1.5;
@@ -1394,6 +1644,7 @@ function update(dt) {
     bashTarget(P, A);
     bashTarget(A, P);
     stepDiscs(dt);
+    checkPortalAndHeal(P); checkPortalAndHeal(A);
     if (!P.alive && P.disc) { P.disc.rider = null; P.disc = null; }
     if (!A.alive && A.disc) { A.disc.rider = null; A.disc = null; }
 
@@ -1428,6 +1679,8 @@ function update(dt) {
   }
   for (var ri = rings.length - 1; ri >= 0; ri--) { rings[ri].t += dt; if (rings[ri].t > 1.2) rings.splice(ri, 1); }
   updateCam(dt);
+  updatePortalSeen();
+  for (var mi = msgs.length - 1; mi >= 0; mi--) { msgs[mi].t += dt; if (msgs[mi].t > msgs[mi].dur) msgs.splice(mi, 1); }
 }
 
 
@@ -1551,6 +1804,43 @@ function drawDisc(d) {
   ctx.restore();
 }
 
+function drawPortal(po) {
+  if (!po.open || !po.seen) return; // hidden until opened and first seen in view
+  var z = cam.zoom;
+  ctx.save(); ctx.translate(po.x, po.y);
+  ctx.globalAlpha = 0.22; circle(0, 0, po.r * 1.6, po.col); ctx.globalAlpha = 1;
+  circle(0, 0, po.r, 'rgba(10,8,20,0.75)', po.col, 4 / z);
+  for (var k = 0; k < 3; k++) {
+    ctx.save(); ctx.rotate(simTime * (1.6 + k * 0.5) * (k % 2 ? -1 : 1) + k * 2.1);
+    ctx.strokeStyle = po.col; ctx.lineWidth = 2.5 / z; ctx.globalAlpha = 0.9;
+    ctx.beginPath(); ctx.arc(0, 0, po.r * (0.75 - k * 0.2), 0, Math.PI * 1.3); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+function drawHeal(h) {
+  if (h.used) return;
+  var z = cam.zoom, pulse = 0.7 + 0.3 * Math.sin(simTime * 3 + h.x);
+  ctx.save(); ctx.translate(h.x, h.y);
+  ctx.globalAlpha = 0.25 * pulse; circle(0, 0, 1.7, '#5dff7a'); ctx.globalAlpha = 1;
+  circle(0, 0, 1.15, 'rgba(230,255,235,0.9)', '#1f8a3a', 2 / z);
+  ctx.fillStyle = '#22b544';
+  ctx.fillRect(-0.22, -0.75, 0.44, 1.5); ctx.fillRect(-0.75, -0.22, 1.5, 0.44);
+  ctx.restore();
+}
+function drawMsgs() {
+  if (!msgs.length) return;
+  var m = msgs[msgs.length - 1];
+  ctx.save();
+  ctx.globalAlpha = clamp((m.dur - m.t) / 0.6, 0, 1);
+  ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.055) + 'px sans-serif'; ctx.textAlign = 'center';
+  ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
+  ctx.strokeText(m.text, W / 2, H * 0.2);
+  ctx.fillStyle = '#f4e8c8'; ctx.fillText(m.text, W / 2, H * 0.2);
+  ctx.restore(); ctx.textAlign = 'left';
+}
+
 function drawWorld() {
   var z = cam.zoom;
   ctx.save();
@@ -1559,17 +1849,19 @@ function drawWorld() {
   var T = map.terr;
   if (T) {
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(T.c, T.x0, T.y0, T.c.width / T.ppu, T.c.height / T.ppu);
+    try { drawTerrain(T); } catch (e) { reportError('terrain', e); }
   }
   // lava glow pulse
   for (var i = 0; i < map.pits.length; i++) {
     var p = map.pits[i];
-    if (!p.lava) continue;
+    if (!p.lava || !inView(p.x, p.y, p.r * 1.1)) continue;
     ctx.globalAlpha = 0.18 + 0.1 * Math.sin(simTime * 3 + i);
     circle(p.x, p.y, p.r * 1.05, '#ff7a20');
   }
   ctx.globalAlpha = 1;
 
+  for (var pi4 = 0; pi4 < map.portals.length; pi4++) if (inView(map.portals[pi4].x, map.portals[pi4].y, 4)) drawPortal(map.portals[pi4]);
+  for (var hi4 = 0; hi4 < map.heals.length; hi4++) if (inView(map.heals[hi4].x, map.heals[hi4].y, 3)) drawHeal(map.heals[hi4]);
   for (var di = 0; di < map.discs.length; di++) drawDisc(map.discs[di]);
 
   for (var rr0 = 0; rr0 < rings.length; rr0++) {
@@ -1601,8 +1893,12 @@ function drawWorld() {
   ctx.restore();
 }
 
+function inView(x, y, r) {
+  return Math.abs(x - cam.x) < W / 2 / cam.zoom + r && Math.abs(y - cam.y) < H / 2 / cam.zoom + r;
+}
 function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.globalAlpha = 1;
   // deep water
   ctx.fillStyle = '#123040'; ctx.fillRect(0, 0, W, H);
   ctx.strokeStyle = 'rgba(120,160,170,0.10)'; ctx.lineWidth = 1;
@@ -1615,9 +1911,10 @@ function draw() {
 
   drawWorld();
   drawArrow();
-  if (SHOW_RADAR) drawRadar();
+  if (SHOW_RADAR) drawRadar(); // radar kept but hidden while SHOW_RADAR is false
   drawControls();
   drawHud();
+  if (!round.over) drawMsgs();
   if (round.over) drawRoundOver();
 }
 
@@ -1643,6 +1940,7 @@ function drawArrow() {
 var SHOW_RADAR = false; // radar kept but hidden (Duke, Dec 29)
 var radarRect = { x: 0, y: 0, w: 0, h: 0 };
 function drawRadar() {
+  if (!SHOW_RADAR) return;
   var R = map.radar; if (!R) return;
   var land = W > H;
   var rw = land ? Math.min(150, H * 0.36) : Math.min(124, W * 0.3);
@@ -1730,8 +2028,9 @@ function drawHud() {
   ctx.fillStyle = pw > 9.5 / 14 ? '#c8402c' : '#c9a45a'; ctx.fillRect(x, y + 15, 140 * pw, 9);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif';
   ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI', x, y + 44);
+  if (score.escP || score.escA) { ctx.font = '11px sans-serif'; ctx.fillText('escapes ' + score.escP + ' - ' + score.escA + ' (half win)', x, y + 58); ctx.font = 'bold 12px sans-serif'; }
   ctx.font = '11px sans-serif';
-  var yy = y + 60;
+  var yy = y + 60 + ((score.escP || score.escA) ? 14 : 0);
   var lp = lostList(P), la = lostList(A);
   if (lp) { ctx.fillText('You lost: ' + lp, x, yy); yy += 14; }
   if (la) { ctx.fillText('AI lost: ' + la, x, yy); yy += 14; }
@@ -1739,7 +2038,7 @@ function drawHud() {
   // seed small bottom-left
   ctx.globalAlpha = 0.6;
   ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
-  ctx.textAlign = 'center'; ctx.fillText('seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
+  ctx.textAlign = 'center'; ctx.fillText('Bile v4.1 · seed ' + map.seed, W / 2, H - 6); ctx.textAlign = 'left';
   ctx.globalAlpha = 1;
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
@@ -1753,11 +2052,11 @@ function drawRoundOver() {
   ctx.fillStyle = 'rgba(0,0,0,' + (0.45 * clamp(round.t / 0.5, 0, 1)) + ')';
   ctx.fillRect(0, 0, W, H);
   ctx.textAlign = 'center';
-  ctx.fillStyle = round.winner === 'p' ? '#e8dcc0' : '#e0705a';
+  ctx.fillStyle = (round.winner === 'p' || round.winner === 'ep') ? '#e8dcc0' : '#e0705a';
   ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.11) + 'px sans-serif';
   ctx.fillText(round.text, W / 2, H / 2 - 10);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 18px sans-serif';
-  ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI', W / 2, H / 2 + 26);
+  ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI' + ((score.escP || score.escA) ? '   escapes ' + score.escP + ' - ' + score.escA : ''), W / 2, H / 2 + 26);
   ctx.font = '13px sans-serif'; ctx.globalAlpha = 0.8;
   ctx.fillText('tap for next round', W / 2, H / 2 + 52);
   ctx.globalAlpha = 1;
@@ -1766,16 +2065,30 @@ function drawRoundOver() {
 
 
 // ---------- loop ----------
-var last = performance.now();
+var last = performance.now(), ready = false, lastRebuild = -1e9;
+function resetCtx() {
+  if (ctx.reset) ctx.reset(); else { var cw = cv.width; cv.width = cw; }
+}
 function frame(now) {
-  var dt = Math.min(0.033, (now - last) / 1000); last = now;
+  requestAnimationFrame(frame); // scheduled first so one bad frame can't stop the loop
+  var dt = clamp((now - last) / 1000, 0, 0.033); last = now;
+  if (!ready) return;
   var n = 2, h = dt / n;
-  for (var i = 0; i < n; i++) update(h);
-  draw();
-  requestAnimationFrame(frame);
+  try { for (var i = 0; i < n; i++) update(h); } catch (e) { reportError('update', e); }
+  if (ctx.isContextLost ? ctx.isContextLost() : ctxLost) return;
+  if (terrDirty && now - lastRebuild > 1000) { terrDirty = false; lastRebuild = now; try { buildTerrain(); } catch (e) { reportError('terrain rebuild', e); } }
+  try { draw(); } catch (e) { reportError('draw', e); try { resetCtx(); } catch (x) {} }
+}
+function boot(s) {
+  for (var i = 0; i < 3; i++) {
+    try { startRound(i === 0 ? s : randomSeed()); ready = true; return; }
+    catch (e) { reportError('new map', e); }
+  }
+  ready = false;
 }
 resize();
-startRound(randomSeed());
+boot(randomSeed());
+last = performance.now();
 requestAnimationFrame(frame);
 
 // debug hook for testing
@@ -1792,7 +2105,9 @@ window.__bile = {
   fall: function (who, why) { startFall(who === 'A' ? A : P, why || 'pit'); },
   place: function (who, x, y) { var f = who === 'A' ? A : P; if (f.disc) { f.disc.rider = null; f.disc = null; } f.x = x; f.y = y; f.vx = 0; f.vy = 0; f.mountCd = 0; },
   dismount: function (who) { requestDismount(who === 'A' ? A : P); },
-  step: function (dt) { update(dt); }
+  step: function (dt) { update(dt); },
+  draw: function () { draw(); },
+  errors: function () { return { count: errCount, last: errLast }; }
 };
 })();
 </script>
