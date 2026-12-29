@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile v3</title>
+<title>Bile v3.1</title>
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -1615,7 +1615,7 @@ function draw() {
 
   drawWorld();
   drawArrow();
-  drawRadar();
+  if (SHOW_RADAR) drawRadar();
   drawControls();
   drawHud();
   if (round.over) drawRoundOver();
@@ -1640,6 +1640,7 @@ function drawArrow() {
   ctx.restore(); ctx.globalAlpha = 1;
 }
 
+var SHOW_RADAR = false; // radar kept but hidden (Duke, Dec 29)
 var radarRect = { x: 0, y: 0, w: 0, h: 0 };
 function drawRadar() {
   var R = map.radar; if (!R) return;
