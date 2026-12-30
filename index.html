@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <link rel="icon" href="data:,">
-<title>Bile v5.0</title>
+<title>Bile v5.1</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.0 -->
+<!-- Bile v5.1 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -38,7 +38,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.0 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -307,13 +307,8 @@ function buildRegions(forceCavern) {
     if (ok) sites.push({ x: x, y: y, cd: coastSD(x, y) });
     if (t === 450) sep *= 0.8;
   }
-  // biome mix: 2+ large open zones (desert / tundra / plains), plus dense or hazardous zones
-  var openPool = shuffle(['desert', 'tundra', 'plains', 'plains']);
-  var densePool = shuffle(['forest', 'castle', 'cavern', 'forest', 'pits', 'castle', 'cavern']);
-  var types = [openPool[0], openPool[1]];
-  var nd = 2 + Math.floor(rnd() * 2);
-  for (var d = 0; d < nd && types.length < sites.length; d++) types.push(densePool[d]);
-  while (types.length < sites.length) types.push(rnd() < 0.5 ? openPool[2 + Math.floor(rnd() * 2)] : densePool[Math.floor(rnd() * densePool.length)]);
+  // v5.1: biome mix unlocks with the survival round
+var types = islandTypes(sites.length);
   shuffle(types);
   // spread the open zones apart: give open types to the sites farthest from each other when possible
   for (var s = 0; s < sites.length; s++) sites[s].type = types[s];
@@ -348,6 +343,7 @@ function buildRegions(forceCavern) {
     var b1 = 1e9, b2 = 1e9, i1 = 0, i2 = 0;
     for (var k = 0; k < sites.length; k++) {
       var d2 = Math.hypot(wx - sites[k].x, wy - sites[k].y);
+      if (sites[k].type === 'castle' || sites[k].type === 'cavern') d2 *= map.diff.struct;
       if (d2 < b1) { b2 = b1; i2 = i1; b1 = d2; i1 = k; }
       else if (d2 < b2) { b2 = d2; i2 = k; }
     }
@@ -357,7 +353,7 @@ function buildRegions(forceCavern) {
   map.hasCavern = sites.some(function (q) { return q.type === 'cavern'; });
   map.hasCastle = sites.some(function (q) { return q.type === 'castle'; });
 }
-function isOpenType(t) { return t === 'desert' || t === 'tundra' || t === 'plains'; }
+function isOpenType(t) { return t === 'desert' || t === 'tundra' || t === 'plains' || t === 'grass'; }
 function cell0(g) { return g.cell; }
 
 // ---------- cavern: maze of rock walls with carved corridors ----------
@@ -402,7 +398,7 @@ function buildCavern(RTK, castle) {
   }
   if (cells < 6) return false;
   // a few loops so it isn't a pure dead-end maze
-  for (var l = 0; l < cells * (castle ? 0.45 : 0.18); l++) { // castle: more walls removed -> rooms and loops
+  for (var l = 0; l < cells * (castle ? 0.45 : 0.18 * map.diff.loops); l++) { // castle: more walls removed -> rooms and loops
     var li = Math.floor(rnd() * nx), lj = Math.floor(rnd() * ny), lc = at(li, lj);
     if (!inC[lc]) continue;
     if (rnd() < 0.5 && li + 1 < nx && inC[at(li + 1, lj)]) openR[lc] = 1;
@@ -886,7 +882,7 @@ function buildCastle() {
   if (cells < 4) return false;
   // courtyard: most castles, a 2x2 (or 3x2) block of cells near the castle centre, all inside
   var court = new Uint8Array(nx * ny), hasCourt = false, courtCells = 0;
-  if (rnd() < 0.8 && nx >= 3 && ny >= 3) {
+  if (rnd() < map.diff.court && nx >= 3 && ny >= 3) {
     var ccx = 0, ccy = 0, cn = 0;
     for (var j1 = 0; j1 < ny; j1++) for (var i1 = 0; i1 < nx; i1++) if (inC[at(i1, j1)]) { ccx += i1; ccy += j1; cn++; }
     ccx /= cn; ccy /= cn;
@@ -927,7 +923,7 @@ function buildCastle() {
     }
   }
   // loops
-  for (var l = 0; l < cells * 0.35; l++) {
+  for (var l = 0; l < cells * 0.35 * map.diff.loops; l++) {
     var li = Math.floor(rnd() * nx), lj = Math.floor(rnd() * ny), lc = at(li, lj);
     if (!inC[lc]) continue;
     if (rnd() < 0.5 && li + 1 < nx && inC[at(li + 1, lj)]) openR[lc] = 1;
@@ -963,7 +959,7 @@ function buildCastle() {
   function wallV(x, y0, y1) { if (y1 - y0 < 0.05) return; walls.push({ kind: 'wall', x: x, y: (y0 + y1) / 2, hw: (y1 - y0) / 2 + T, hh: T, a: Math.PI / 2, cav: true, castle: true }); }
   function wallH(y, x0, x1) { if (x1 - x0 < 0.05) return; walls.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2 + T, hh: T, a: 0, cav: true, castle: true }); }
   // rare tight segment: on ~30% of castles, narrow ONE internal opening to ~1.8 fighter widths
-  var tightWanted = rnd() < 0.3, tightCands = [], tightDone = 0;
+  var tightWanted = rnd() < map.diff.tight, tightCands = [], tightDone = 0;
   var entr = [];
   for (var jj = 0; jj < ny; jj++) for (var ii = 0; ii < nx; ii++) {
     var id2 = at(ii, jj); if (!inC[id2]) continue;
@@ -1020,7 +1016,8 @@ function clearOfSpawns(x, y, R, sp, extra) {
 
 function genMap(s) {
   seed = s >>> 0; seedRng(seed);
-  map.seed = seed;
+map.seed = seed;
+map.diff = islandDiff(run.round);
   // v2 arena area = 4 screen areas; island ~3x that
   map.v2Area = Math.PI * (W / S0) * (H / S0);
   var target = map.v2Area * 3 * 2; // v4: twice the v3 island area
@@ -1069,10 +1066,10 @@ function genMap(s) {
       if (!clearOfSpawns(px, py, 0, sp, 4.5)) continue;
       var r = rnd();
       if (rg === RT.forest) {
-        if (r < 0.8) addCircle('tree', px, py, rr(0.8, 1.35), sp);
+        if (r < map.diff.forest) addCircle('tree', px, py, rr(0.8, 1.35), sp);
       } else if (rg === RT.pits) {
-        if (r < 0.22) addPit(px, py, rr(1.4, 3.0), false, sp);
-        else if (r < 0.3) addCircle('rock', px, py, rr(0.7, 1.5), sp);
+        if (r < map.diff.pits) addPit(px, py, rr(1.4, 3.0), false, sp);
+        else if (r < map.diff.pits + 0.08) addCircle('rock', px, py, rr(0.7, 1.5), sp);
       } else if (rg === RT.beach) {
         if (r < 0.02) addCircle('rock', px, py, rr(0.6, 1.2), sp);
       } else if (rg === RT.desert) {
@@ -1081,12 +1078,12 @@ function genMap(s) {
       } else if (rg === RT.tundra) {
         if (r < 0.018) addCircle('rock', px, py, rr(0.6, 1.4), sp);
       } else if (rg === RT.plains || rg === RT.grass) {
-        if (r < 0.05) { // small cluster
+        if (r < map.diff.clump) { // small cluster
           var nc = 2 + Math.floor(rnd() * 3);
           for (var c = 0; c < nc; c++) {
             var cx2 = px + rr(-2.2, 2.2), cy2 = py + rr(-2.2, 2.2);
             if (regionAt(cx2, cy2) !== rg) continue;
-            if (rnd() < 0.45) addCircle('tree', cx2, cy2, rr(0.7, 1.1), sp); else addCircle('rock', cx2, cy2, rr(0.6, 1.3), sp);
+            if (rnd() < map.diff.treeShare) addCircle('tree', cx2, cy2, rr(0.7, 1.1), sp); else addCircle('rock', cx2, cy2, rr(0.6, 1.3), sp);
           }
         }
       } else {
@@ -1095,18 +1092,22 @@ function genMap(s) {
     }
     // lava: occasional, only inside the pit-field zone
     map.hasLava = false;
-    if (rnd() < 0.6) {
-      var nl = 1 + Math.floor(rnd() * 3);
-      for (var l = 0; l < nl; l++) for (var lt = 0; lt < 60; lt++) {
-        var lx = rr(-map.bx, map.bx), ly = rr(-map.by, map.by);
-        if (coastSD(lx, ly) < 4 || regionAt(lx, ly) !== RT.pits) continue;
-        if (addPit(lx, ly, rr(1.3, 2.4), true, sp)) { map.hasLava = true; break; }
-      }
-    }
+if (map.diff.lava > 0) {
+  var nl = map.diff.lava, lz = map.diff.lavaSize;
+  for (var l = 0; l < nl; l++) for (var lt = 0; lt < 160; lt++) {
+    var lx = rr(-map.bx, map.bx), ly = rr(-map.by, map.by);
+    if (coastSD(lx, ly) < 4) continue;
+    var lr = regionAt(lx, ly);
+    if (lr !== RT.pits && !(lt > 70 || map.diff.lavaSpread > l)) continue;
+    if (lr === RT.cavern || lr === RT.castle || lr === RT.beach) continue;
+    if (addPit(lx, ly, rr(1.3, 2.4) * lz, true, sp)) { map.hasLava = true; break; }
+  }
+}
     buildObsHash();
     map.spawns = [sA, sB];
     map.sliverFills = closeSlivers();
     if (walkable(sA.x, sA.y, 1.6) && walkable(sB.x, sB.y, 1.6) && pathExists(sA, sB)) ok = true;
+    if (ok && attempt < 6 && ((map.diff.r === UNLOCK.castle && !map.hasCastleBuilt) || (map.diff.r === UNLOCK.cavern && !map.hasCavernBuilt))) ok = false;
   }
   if (!ok) { // last resort: strip obstacles
     map.obs = []; map.pits = []; buildObsHash();
@@ -1119,6 +1120,7 @@ function genMap(s) {
   buildTerrain();
   if (SHOW_RADAR) buildRadar(); // radar kept but not built while hidden
   placeV4();
+placeV51();
 }
 function addCircle(kind, x, y, r, sp) {
   if (coastSD(x, y) < r + 1.0) return false;
@@ -1417,6 +1419,7 @@ function placeV4() {
 function openPortalFor(d) {
   if (!d || !d.portal || d.portal.open) return;
   d.portal.open = true;
+  if (d.rider && d.rider.isAI && !nearP(d, 30)) return;
   say('A PORTAL HAS OPENED', 2.8);
   SND.portalOpen();
 }
@@ -1427,13 +1430,12 @@ function checkPortalAndHeal(f) {
     var h = map.heals[i];
     if (h.used) continue;
     if (Math.hypot(f.x - h.x, f.y - h.y) < 1.6) {
-      if (!f.armR || !f.armL || f.torso > 0) {
+      if (!f.armR || !f.armL || f.torso > 0 || f.shieldBroken) {
         h.used = true;
-        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0;
+        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.wounds = 0;
         if (f.ai) f.ai.flee = false;
         rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
-        say(f.isAI ? 'AI FOUND A HEAL' : 'HEALED', 1.8);
-        SND.heal();
+        if (!f.isAI || nearP(f, 30)) { say(f.isAI ? 'ENEMY FOUND A HEAL' : 'HEALED', 1.8); SND.heal(); }
       }
     }
   }
@@ -1441,10 +1443,10 @@ function checkPortalAndHeal(f) {
   if (!f.disc) return;
   var po = f.disc.portal;
   if (po && po.open && Math.hypot(f.x - po.x, f.y - po.y) < po.r + 0.4) {
-    if (f.isAI) { score.escA++; endRound('ea', 'AI ESCAPED'); }
-    else { score.escP++; endRound('ep', 'YOU ESCAPED'); }
     f.escaped = true;
     SND.escape();
+    if (f.isAI) { score.escA++; aiEscape(f); }
+    else { score.escP++; endRound('ep', 'YOU ESCAPED'); }
   }
 }
 function updatePortalSeen() {
@@ -1462,7 +1464,7 @@ var score = { p: 0, a: 0, escP: 0, escA: 0 };
 var round = { over: false, text: '', t: 0, winner: null };
 var simTime = 0;
 
-function makeFighter(sp, face, isAI) {
+function makeFighter(sp, face, isAI, wkey) {
   var toC = Math.atan2(-sp.y, -sp.x);
   var nf = {
     x: sp.x, y: sp.y, vx: 0, vy: 0, face: face,
@@ -1473,7 +1475,8 @@ function makeFighter(sp, face, isAI) {
     shieldMode: false, bashReq: false, disc: null, mountCd: 0, dismountReq: false, mv: { x: 0, y: 0, m: 0 }, trail: [], isAI: isAI,
     ai: isAI ? { thinkT: 0, mvx: 0, mvy: 0, circleDir: rnd() < 0.5 ? 1 : -1, circleT: rr(1, 2.5), phase: 'idle', phaseT: 0, side: 1, guardT: 0, retreatT: 0, coolT: rr(0.3, 0.8), seenSwing: 0, stuckT: 0, lastX: sp.x, lastY: sp.y, avoidSide: 1, flee: false, discGoal: null, discT: 0, discPlan: 0 } : null
   };
-  makeWeapon(nf, isAI ? 'axe' : WEAPON_PICK);
+  nf.flyT = 0; nf.shAsideT = 0; nf.shieldBroken = false; nf.tough = 0; nf.wounds = 0; nf.dripT = 0; nf.pickCd = 0; nf.lastBy = null; nf.lastByT = -99;
+  makeWeapon(nf, wkey || (isAI ? 'axe' : WEAPON_PICK));
   return nf;
 }
 
@@ -1482,7 +1485,9 @@ function startRound(newSeed) {
   var s0 = map.spawns[0], s1 = map.spawns[1];
   var f0 = Math.atan2(s1.y - s0.y, s1.x - s0.x);
   P = makeFighter(s0, f0, false);
-  A = makeFighter(s1, f0 + Math.PI, true);
+  A = makeFighter(s1, f0 + Math.PI, true, enemyWeapon(0));
+  spawnEnemies(s0);
+  clearBlood();
   parts = []; splashes = []; rings = []; chips = []; pendingBash = 0; lastShieldTap = -9;
   round = { over: false, text: '', t: 0, winner: null };
   simTime = 0;
@@ -1503,7 +1508,7 @@ function inShieldBtn(x, y) { var dx = x - shieldBtn.x, dy = y - shieldBtn.y; ret
 cv.addEventListener('pointerdown', function (e) {
   e.preventDefault();
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
-  if (round.over && round.t > 0.6) { nextRound(); return; }
+  if (round.over && round.t > 0.8) { nextRound(); return; }
   if (e.pointerType === 'touch') useTouch = true;
   if (e.pointerType === 'mouse') {
     mouse.x = e.clientX; mouse.y = e.clientY; mouse.has = true;
@@ -1511,7 +1516,7 @@ cv.addEventListener('pointerdown', function (e) {
     return;
   }
   if (inDiscBtn(e.clientX, e.clientY)) { requestDismount(P); return; }
-  if (inShieldBtn(e.clientX, e.clientY)) {
+  if (inShieldBtn(e.clientX, e.clientY) && ownsShield(P)) {
     shieldPtrs[e.pointerId] = performance.now();
     if (!shieldHeld) { shieldHeld = true; shieldDownAt = performance.now(); }
     return;
@@ -1557,10 +1562,10 @@ function bindBtn(id, fn) {
   b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
   b.addEventListener('click', function (e) { e.preventDefault(); });
 }
-bindBtn('reset', function () { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; boot(randomSeed()); });
-bindBtn('newmap', function () { boot(randomSeed()); });
-
-function nextRound() { boot(randomSeed()); }
+function resetRun() { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; run.round = 1; boot(randomSeed()); }
+bindBtn('reset', resetRun);
+bindBtn('newmap', function () { if (round.over) nextRound(); else boot(randomSeed()); });
+function nextRound() { run.round = round.next || run.round; boot(randomSeed()); }
 
 function stickVec(st) {
   if (!st) return { x: 0, y: 0, m: 0 };
@@ -1593,7 +1598,9 @@ function mountDisc(f, d) {
   d.vx = f.vx * 0.6; d.vy = f.vy * 0.6;
   f.x = d.x; f.y = d.y;
   stats.mounts++;
+  var fresh = d.portal && !d.portal.open;
   openPortalFor(d);
+  if (f === P && d.tier) say((d.tier === 2 ? 'TURBO DISC!' : 'FAST DISC') + (fresh ? ' PORTAL OPEN' : ''), 2.2);
 }
 function dismount(f, thrown) {
   var d = f.disc; if (!d) return;
@@ -1696,16 +1703,19 @@ function pollGamepad() {
   if (dis && !gp.prevDis) requestDismount(P);
   gp.prevDis = dis;
   var nm = btn(9); // Options / Start
-  if (nm && !gp.prevNew) boot(randomSeed());
+  if (nm && !gp.prevNew) { if (round.over) nextRound(); else boot(randomSeed()); }
+  var go = btn(0); // Cross continues from the end screen
+  if (go && !gp.prevGo && round.over && round.t > 0.8) nextRound();
+  gp.prevGo = go;
   gp.prevNew = nm;
   var anyBtn = false;
   for (var bi = 0; bi < (pad.buttons ? pad.buttons.length : 0); bi++) if (btn(bi)) { anyBtn = true; break; }
-  if (anyBtn && !SFX.unlocked) sfxUnlock();
+  if (anyBtn && !SFX.unlocked && !IS_IOS) sfxUnlock();
   var mu = btn(10) || btn(17); // L3 or touchpad click
   if (mu && !gp.prevMute) toggleMute();
   gp.prevMute = mu;
   var rs = btn(8); // Share / Create
-  if (rs && !gp.prevReset) { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; boot(randomSeed()); }
+  if (rs && !gp.prevReset) resetRun();
   gp.prevReset = rs;
 }
 
@@ -1713,7 +1723,7 @@ function pollGamepad() {
 var cam = { x: 0, y: 0, zoom: 20, followPlayer: false };
 var CAM_BODY = 0.6;  // fighters stay inside the middle 60% of the screen
 var CAM_LOOK = 0.7;  // look-ahead points stay inside the middle 70%
-function zoomFloor() { return S0 * 0.62; } // readable cap on zoom-out
+function zoomFloor() { return S0 * 0.62 * camScale(); } // readable cap on zoom-out
 // look-ahead offset: along velocity when moving, along facing when still; never zero while alive
 function lookTarget(f) {
   if (!f.alive || f.falling) return { x: 0, y: 0 };
@@ -1721,6 +1731,11 @@ function lookTarget(f) {
   if (f.knockT > 0) sp = 0; // being knocked around isn't intent
   else if (sp > 0.6) { dx = f.vx / sp; dy = f.vy / sp; }
   var d = f.disc ? 6 + 0.6 * Math.min(sp, 17) : 4 + 0.8 * Math.min(sp, 6.2);
+  if (f === P) {
+    var rt = reachT(f);
+    if (f.disc) d += 0.3 * Math.max(0, Math.min(sp, 32) - 17);
+    d *= 1 + rt * (f.disc ? 0.55 : 0.35);
+  }
   return { x: dx * d, y: dy * d };
 }
 function updateLook(f, dt) {
@@ -1770,24 +1785,37 @@ function soloAxis(p, pl, a, size, z) {
 function camGoal() {
   if (!P.look) updateLook(P, 0);
   if (!A.look) updateLook(A, 0);
-  var zMax = S0 * 1.2, zMin = Math.min(zoomFloor(), zMax);
-  var fx = fitAxis(P.x, P.look.x, A.x, A.look.x, W), fy = fitAxis(P.y, P.look.y, A.y, A.look.y, H);
+  var cs = camScale();
+  var zMax = S0 * 1.2 * cs, zMin = Math.min(zoomFloor(), zMax);
+  var lk = 1 - 0.8 * (cam.duel || 0); // look-ahead shrinks in a standoff
+  var plx = P.look.x * lk, ply = P.look.y * lk, alx = A.look.x * lk, aly = A.look.y * lk;
+  var fx = fitAxis(P.x, plx, A.x, alx, W), fy = fitAxis(P.y, ply, A.y, aly, H);
   var fit = Math.min(fx.z, fy.z);
   // hysteresis so the mode doesn't flap at the cap
   cam.followPlayer = !round.over && P.alive && fit < zMin * (cam.followPlayer ? 1.08 : 1.0);
   var z = clamp(fit, zMin, zMax);
   if (cam.followPlayer) { z = zMin; return { x: soloAxis(P.x, P.look.x, A.x, W, z), y: soloAxis(P.y, P.look.y, A.y, H, z), z: z }; }
   if (fit < zMin) return { x: (P.x + A.x) / 2, y: (P.y + A.y) / 2, z: z };
-  return { x: axisAt(P.x, P.look.x, A.x, A.look.x, W, z), y: axisAt(P.y, P.look.y, A.y, A.look.y, H, z), z: z };
+  var g = { x: axisAt(P.x, plx, A.x, alx, W, z), y: axisAt(P.y, ply, A.y, aly, H, z), z: z };
+  if (foes.length > 1) g = groupGoal(g, zMin);
+  if (cam.duel > 0) {
+    var e = cam.duel * cam.duel * (3 - 2 * cam.duel);
+    var close = Math.max(g.z, Math.min(duelZoom(), fit));
+    g.z += (close - g.z) * e;
+    g.x += ((P.x + A.x) / 2 - g.x) * e; g.y += ((P.y + A.y) / 2 - g.y) * e;
+  }
+  return g;
 }
-function snapCam() { cam.followPlayer = false; var g = camGoal(); cam.x = g.x; cam.y = g.y; cam.zoom = g.z; }
+function snapCam() { cam.followPlayer = false; cam.duel = 0; cam.duelT = 0; cam.duelV = 0; cam.duelOn = false; var g = camGoal(); cam.x = g.x; cam.y = g.y; cam.zoom = g.z; }
 function updateCam(dt) {
-  updateLook(P, dt); updateLook(A, dt);
+  updateLook(P, dt);
+  for (var i = 0; i < foes.length; i++) updateLook(foes[i], dt);
+  updateDuel(dt);
   var g = camGoal();
   // zoom out a bit faster than in
-  cam.zoom += (g.z - cam.zoom) * (1 - Math.exp(-(g.z < cam.zoom ? 3.2 : 2.0) * dt));
+  cam.zoom += (g.z - cam.zoom) * (1 - Math.exp(-(g.z < cam.zoom ? 3.2 : cam.duelOn ? 3.0 : 2.0) * dt));
   // track the player's motion more tightly on a fast disc so it doesn't lag behind
-  var rate = 3.6 + (P.disc ? Math.min(Math.hypot(P.vx, P.vy), 17) * 0.2 : 0);
+  var rate = 3.6 + (P.disc ? Math.min(Math.hypot(P.vx, P.vy), 31) * 0.2 : 0);
   var k = 1 - Math.exp(-rate * dt);
   cam.x += (g.x - cam.x) * k;
   cam.y += (g.y - cam.y) * k;
@@ -1853,6 +1881,37 @@ var WEAPONS = {
       { type: 'point', s0: 3.8, s1: 4.25, r: 0.26, mult: 1.0, joust: 1.0 },
       { type: 'blunt', s0: 0.1, s1: 3.75, r: 0.13, mult: 0.2 }
     ]
+  },
+  // ---- v5.1 ----
+  maul: {
+    name: 'MAUL', hands: 2, shield: false, mass: 6.5, com: 1.7, I: 21, len: 2.2, butt: -0.55, head: 2.0,
+    torque: 470, brake: 0.8, force: 700, wmax: 7.4, kp: 5.5, kv: 9,
+    orbit: 0.6, extMin: 0.6, rest: 0.95, full: 17, chop: 3.2, cleave: 0.3, push: 3,
+    smash: { launch: 23, breakAt: 7.5, unseat: 4.5 },
+    zones: [
+      { type: 'smash', s0: 1.75, s1: 2.25, r: 0.46, mult: 1.0 },
+      { type: 'blunt', s0: 0.1, s1: 1.6, r: 0.14, mult: 0.2 }
+    ]
+  },
+  daggers: {
+    name: 'DAGGERS', hands: 1, shield: false, twin: true, mass: 0.5, com: 0.3, I: 0.45, len: 0.95, butt: -0.2, head: 0.8,
+    torque: 200, brake: 1.4, force: 500, wmax: 20, kp: 18, kv: 28,
+    orbit: 1.15, extMin: 0, rest: 0.15, full: 24, stroke: 0.6, chop: 0.15, cleave: 0.5, push: 0.25, cd: 0.22,
+    zones: [
+      { type: 'point', s0: 0.7, s1: 1.05, r: 0.3, mult: 3.4 },
+      { type: 'edge', s0: 0.3, s1: 0.95, r: 0.24, mult: 0.8 }
+    ]
+  },
+  sickle: {
+    name: 'SICKLE', hands: 1, shield: true, mass: 1.4, com: 0.9, I: 2.2, len: 1.55, butt: -0.3, head: 1.3,
+    torque: 250, brake: 1.3, force: 560, wmax: 12.5, kp: 11, kv: 18,
+    orbit: 1.15, extMin: 0, rest: 0.35, full: 24, stroke: 0.7, chop: 0.4, cleave: 0.4, push: 0.4,
+    hook: { s0: 1.0, s1: 1.7, r: 0.5, pull: 2.5, yank: 10 },
+    zones: [
+      { type: 'hook', s0: 0.85, s1: 1.7, r: 0.45, mult: 3.6 },
+      { type: 'edge', s0: 1.0, s1: 1.6, r: 0.32, mult: 0.42 },
+      { type: 'blunt', s0: 0.1, s1: 0.8, r: 0.12, mult: 0.1 }
+    ]
   }
 };
 var WEAPON_PICK = (function () { var m = /[?&]weapon=([a-z]+)/i.exec(location.search); var k = m ? m[1].toLowerCase() : 'axe'; return WEAPONS.hasOwnProperty(k) ? k : 'axe'; })();
@@ -1893,7 +1952,9 @@ function clampReach(f, side, x, y, out) {
   out.x = S.x + dx / d * dc; out.y = S.y + dy / d * dc;
   return out;
 }
-function hasShield(f) { return f.armL && f.wpn.def.shield; }
+function ownsShield(f) { return f.armL && f.wpn.def.shield && !f.shieldBroken; }
+function hasShield(f) { return ownsShield(f) && !(f.shAsideT > 0); }
+function armed(f) { return f.armR || (!!f.wpn.def.twin && f.armL); }
 
 // Where the hand wants to be for a given swing bearing. Inside the shoulder cone the arm extends;
 // outside it (behind the back) the hand tucks in over the shoulder, which keeps overhead circles continuous.
@@ -1902,13 +1963,15 @@ function handPose(f, beta, ext, out) {
   var D = f.wpn.def, c = Math.cos(f.face), s = Math.sin(f.face);
   var rel = wrap(beta - f.face);
   var two = D.hands === 2 && f.armL;
-  var lo = two ? -1.9 : CONE_R[0], hi = two ? 1.9 : CONE_R[1];
+  var side = f.wpn.side || 1;
+  var lo = two ? -1.9 : side < 0 ? -CONE_R[1] : CONE_R[0], hi = two ? 1.9 : side < 0 ? -CONE_R[0] : CONE_R[1];
   var outside = rel < lo ? lo - rel : rel > hi ? rel - hi : 0;
   var tuck = clamp(outside / 1.1, 0, 1); tuck = tuck * tuck * (3 - 2 * tuck);
   var cf = two ? 0.25 : 0.2, cs = two ? 0 : D.stroke ? 0.55 : 0.3;
   var R = (D.stroke ? D.orbit - D.stroke * 1.6 * (1 - ext) : D.orbit * (0.35 + 0.65 * ext)) * (1 - 0.6 * tuck);
+  cs *= side;
   var x = c * cf - s * cs + Math.cos(beta) * R, y = s * cf + c * cs + Math.sin(beta) * R;
-  clampReach(f, 1, x, y, out);
+  clampReach(f, side, x, y, out);
   if (two) { clampReach(f, -1, out.x, out.y, out); clampReach(f, 1, out.x, out.y, out); }
   return out;
 }
@@ -1921,6 +1984,11 @@ function makeWeapon(f, key) {
   f.wpn = W_;
   f.ikR = makeArm(1); f.ikL = makeArm(-1);
   f.extT = D.rest; f.aiming = false; f.shx = 0; f.shy = 0; f.shvx = 0; f.shvy = 0;
+  W_.side = 1; W_.hookCd = 0; W_.pullT = 0; W_.snag = null; W_.snagT = 0; W_.extHi = D.rest;
+  f.off = null;
+  if (D.twin) f.off = { key: key, def: D, side: -1, gx: 0, gy: 0, vx: 0, vy: 0, a: wrap(f.face - 0.6), w: 0, ext: D.rest, T: wrap(f.face - 0.6), extT: D.rest,
+    prevT: 0, ws: 0, wsF: 0, wsU: 0, desync: 0, dir: -1, recoil: 0, haftCd: 0, blockCd: 0, hookCd: 0,
+    bx: 0, by: 0, bvx: 0, bvy: 0, pvx: 0, pvy: 0, power: 0, raw: 0, Isw: W_.Isw, cd: 0, jabT: -1, gapT: 0, wasOut: false };
   resetWeapon(f);
 }
 function resetWeapon(f) {
@@ -1929,12 +1997,14 @@ function resetWeapon(f) {
   handPose(f, w.a, D.rest, _hp); w.gx = _hp.x; w.gy = _hp.y;
   if (D.chain) { w.bx = w.gx + Math.cos(w.a) * (D.len + D.chain.len * 0.8); w.by = w.gy + Math.sin(w.a) * (D.len + D.chain.len * 0.8); w.bvx = w.bvy = 0; }
   shieldGoal(f, _hp); f.shx = _hp.x; f.shy = _hp.y; f.shvx = f.shvy = 0;
+  if (f.off) withOff(f, offReset);
   w.pvx = f.vx; w.pvy = f.vy;
   f.trail = [];
   poseArms(f);
 }
 function shieldGoal(f, out) {
   var rel = clamp(wrap(f.shT - f.face), CONE_L[0], CONE_L[1]);
+  if (f.shAsideT > 0) rel = -2.3;
   var ang = f.face + rel, R = (f.shieldMode ? 1.3 : 1.1) + (f.bashT > 0 ? 0.45 * (f.bashT / 0.22) : 0);
   return clampReach(f, -1, Math.cos(ang) * R, Math.sin(ang) * R, out);
 }
@@ -1942,13 +2012,14 @@ function poseArms(f) {
   var w = f.wpn;
   solveArm(f, f.ikR, w.gx, w.gy);
   if (w.def.hands === 2 && f.armR) solveArm(f, f.ikL, w.gx - Math.cos(w.a) * 0.3, w.gy - Math.sin(w.a) * 0.3);
+  else if (f.off) solveArm(f, f.ikL, f.off.gx, f.off.gy);
   else solveArm(f, f.ikL, f.shx, f.shy);
 }
 
 // torso: square up to a nearby foe, otherwise face travel; turn to keep the weapon out from behind the back
 function updateFacing(f, v, dt) {
   if (f.stunT > 0) return;
-  var o = f === P ? A : P, goal = null, rate = 7;
+  var o = f === P ? A : (f.ai.tgt || P), goal = null, rate = 7;
   var dO = o ? Math.hypot(o.x - f.x, o.y - f.y) : 99;
   var fleeing = f.isAI && f.ai.flee;
   if (f.isAI && f.ai.chop) { goal = f.ai.chopAng; rate = 8; }
@@ -1993,9 +2064,13 @@ function stepWeapon(f, dt) {
   var sync = 1 - w.desync;
   var str = (0.3 + 0.7 * sync) * (w.recoil > 0 ? 0.3 : 1) * (f.stunT > 0 ? 0.5 : 1);
   if (D.hands === 2 && !f.armL) str *= 0.55;
+  if (f.tough > 0) str *= 1 + 0.04 * f.tough;
+  if (D.hook) trackPull(f, dt);
+  if (D.smash) w.peak = Math.max(weaponPower(f), (w.peak || 0) - 30 * dt);
   if (f.shieldMode) str *= 0.6;
 
   var e = wrap(f.axeT - w.a);
+  if (D.twin && w.side > 0 && f.extT > 0.5) e = wrap(f.axeT - 0.2 - w.a); // stab inward toward the centre line
   // commit to a direction near 180 degrees
   if (Math.abs(e) > 2.7) { if (Math.abs(w.w) > 2) w.dir = w.w > 0 ? 1 : -1; e = Math.abs(e) * w.dir; }
   else if (Math.abs(e) > 0.3) w.dir = e > 0 ? 1 : -1;
@@ -2034,7 +2109,7 @@ function stepWeapon(f, dt) {
 function constrainGrip(f) {
   var w = f.wpn, ox = w.gx, oy = w.gy;
   if (w.def.hands === 2 && f.armL) clampReach(f, -1, w.gx, w.gy, _hp), w.gx = _hp.x, w.gy = _hp.y;
-  clampReach(f, 1, w.gx, w.gy, _hp);
+  clampReach(f, w.side || 1, w.gx, w.gy, _hp);
   w.gx = _hp.x; w.gy = _hp.y;
   var cx = w.gx - ox, cy = w.gy - oy, cl = Math.hypot(cx, cy);
   if (cl > 1e-7) { cx /= cl; cy /= cl; var vn = w.vx * cx + w.vy * cy; if (vn < 0) { w.vx -= vn * cx; w.vy -= vn * cy; } }
@@ -2084,7 +2159,9 @@ function zonePower(f, z, vx, vy) {
   else if (z.type === 'point') {
     sp = Math.max(0, vx * ux + vy * uy) * z.mult;
     if (z.joust) { var along = Math.max(0, f.vx * ux + f.vy * uy); sp += Math.max(0, along - 5) * z.joust * 1.2; }
-  } else sp = Math.hypot(vx, vy) * z.mult;
+  } else if (z.type === 'hook') sp = Math.max(0, -(vx * ux + vy * uy)) * z.mult;
+  else if (z.type === 'smash') sp = Math.hypot(vx, vy) * z.mult;
+  else sp = Math.hypot(vx, vy) * z.mult;
   return 14 * sp / D.full;
 }
 function weaponPower(f) {
@@ -2189,6 +2266,7 @@ function blockCheck(att, def) {
   var sx = s.x - att.x, sy = s.y - att.y, ux = Math.cos(w.a), uy = Math.sin(w.a);
   var ball = false, cx, cy, d, rad = D.chain ? 0.1 : 0.18;
   var c = segClosest(sx, sy, w.gx + ux * 0.2, w.gy + uy * 0.2, w.gx + ux * D.len, w.gy + uy * D.len);
+  if (D.smash && (c.x - w.gx) * ux + (c.y - w.gy) * uy > 1.6) rad = 0.4;
   cx = c.x; cy = c.y; d = c.d;
   if (D.chain) {
     var bd = Math.hypot(w.bx - sx, w.by - sy);
@@ -2204,6 +2282,12 @@ function blockCheck(att, def) {
   if (ball) { vx = w.bvx + att.vx; vy = w.bvy + att.vy; } else { wVel(att, cx, cy, _v); vx = _v.x; vy = _v.y; }
   var vn = (vx - def.vx) * nx + (vy - def.vy) * ny;
   var imp = Math.max(0, -vn), w0 = w.w;
+  if (D.smash) {
+    // the maul's momentum carries into the shield even if the haft brushed it first
+    var mimp = Math.max(imp, (w.peak || 0) * D.full / 14);
+    if (mimp > 5 && w.blockCd <= 0 && att.hitCd <= 0) { smashShield(att, def, mimp, nx, ny, att.x + cx, att.y + cy, w0); return true; }
+    return false;
+  }
   if (ball) {
     w.bx += nx * pen; w.by += ny * pen;
     if (vn < 0) { w.bvx -= 1.5 * vn * nx; w.bvy -= 1.5 * vn * ny; }
@@ -2215,7 +2299,7 @@ function blockCheck(att, def) {
     w.gx += nx * Math.min(pen, 0.1) * 0.3; w.gy += ny * Math.min(pen, 0.1) * 0.3;
     constrainGrip(att);
   }
-  if (imp > 4 && w.blockCd <= 0) {
+    if (imp > 4 && w.blockCd <= 0) {
     w.blockCd = 0.25; w.recoil = 0.2;
     if (!ball && Math.abs(w0) > 2) w.w = -w0 * 0.45; att.hitCd = Math.max(att.hitCd, 0.12);
     var pw = Math.min(14 * imp / D.full, 18) * D.push;
@@ -2224,7 +2308,7 @@ function blockCheck(att, def) {
     def.shvx -= nx * imp * 0.8; def.shvy -= ny * imp * 0.8;
     if (pw > 8) { var b = att.disc || att; b.vx -= bx / bl * 1.5; b.vy -= by / bl * 1.5; }
     chipBurst(att.x + cx, att.y + cy, 4, '#ffd890', -nx, -ny, 5);
-    stats.blocks++;
+    stats.blocks++; noteHit(def, att);
     SND.clang();
   }
   return true;
@@ -2239,6 +2323,7 @@ var PART_ORDER = ['head', 'armL', 'armR', 'torso'];
 function hitTarget(att, def) {
   if (!att.armR || att.falling || !att.alive || def.falling || !def.alive) return;
   if (Math.hypot(def.x - att.x, def.y - att.y) > weaponReach(att) + 2.5) return;
+  if (att.wpn.def.hook && hookCheck(att, def)) return;
   if (blockCheck(att, def)) return;
   if (att.hitCd > 0 || att.shieldMode) return;
   var w = att.wpn, D = w.def, bp = bodyParts(def);
@@ -2271,8 +2356,8 @@ function hitTarget(att, def) {
       if (pw > cand) { cand = pw; cx = c.x; cy = c.y; cvx = rvx; cvy = rvy; ct = z.type; }
     }
     // a thrust still gathering speed sinks in before it counts
-    if (ct === 'point' && cand < 9.5 && (w.thrustT || 0) < 0.07 && att.extT > 0.7) { w.thrustT = (w.thrustT || 0) + 0.004; cand = 0; }
-    if (cand >= 3 && !covered(att, def, p)) {
+    if (ct === 'point' && !D.twin && cand < 9.5 && (w.thrustT || 0) < 0.07 && att.extT > 0.7) { w.thrustT = (w.thrustT || 0) + 0.004; cand = 0; }
+    if (cand >= (D.twin ? 5.5 : D.hook ? 5 : 3) && !covered(att, def, p)) {
       // head and limbs take priority when the blow can take them off
       var score = cand + (name !== 'torso' && cand > 9.5 ? 20 : 0) + (name === 'head' && cand > 12.5 ? 10 : 0);
       if (!best || score > best) { best = score; bestP = cand; bestPart = name; bx = cx; by = cy; bvx = cvx; bvy = cvy; btype = ct; }
@@ -2297,8 +2382,12 @@ function hitTarget(att, def) {
     }
     return;
   }
+  noteHit(def, att);
+  if (btype === 'smash') { smashHit(att, def, Math.min(bestP, 30), nx, ny, att.x + bx, att.y + by, bvx, bvy); return; }
+  if (D.twin) { stabHit(att, def, Math.min(bestP, 30), bestPart, bp[bestPart], btype, nx, ny, att.x + bx, att.y + by); return; }
+  if (btype === 'hook') return;
   var power = Math.min(bestP, 30), p2 = bp[bestPart], wx = att.x + bx, wy = att.y + by;
-  att.hitCd = 0.3; w.thrustT = 0;
+  att.hitCd = D.cd || 0.3; w.thrustT = 0;
   def.hits++; def.flash = 0.15;
   var vl = Math.hypot(bvx, bvy) || 1;
   var kx = nx * 0.6 + bvx / vl * 0.4, ky = ny * 0.6 + bvy / vl * 0.4, kl = Math.hypot(kx, ky) || 1;
@@ -2307,6 +2396,7 @@ function hitTarget(att, def) {
   if (def.wpn) def.wpn.recoil = 0.2;
   if (def.isAI) def.ai.retreatT = Math.max(def.ai.retreatT, 0.7 + Math.random() * 0.5);
   var dmg = 0, severed = false;
+  if (def.tough > 0) power *= 1 - 0.05 * def.tough;
   if (bestPart !== 'torso' && power > (bestPart === 'head' ? 12.5 : 9.5)) { sever(def, bestPart, p2, wx - bvx / vl, wy - bvy / vl, att); severed = true; dmg = bestPart === 'head' ? 4 : 2; }
   else {
     SND.thud(power);
@@ -2317,7 +2407,8 @@ function hitTarget(att, def) {
       if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); }
     }
   }
-  if (att.isAI) { stats.aiHits++; stats.aiDmg += dmg; } else { stats.pHits++; stats.pDmg += dmg; }
+  if (att.isAI) { stats.aiHits++; stats.aiDmg += dmg; if (def.isAI) { stats.ffaHits++; stats.ffaDmg += dmg; } } else { stats.pHits++; stats.pDmg += dmg; }
+  if (w.side < 0) stats.offHits++;
   stats.lastHit = { part: bestPart, type: btype, power: power, dmg: dmg };
   var keep = severed ? D.cleave : -0.2;
   if (btype === 'ball') { w.bvx *= keep; w.bvy *= keep; }
@@ -2339,18 +2430,13 @@ function stepArms(f, dt) {
   if (w.def.chain) { w.bvx -= dvx * 0.6; w.bvy -= dvy * 0.6; }
   if (!f.armR) { w.w = 0; w.a = f.face + 1.2; handPose(f, w.a, 0.6, _hp); w.gx = _hp.x; w.gy = _hp.y; w.vx = w.vy = 0; f.hadArm = false; }
   else if (f.hadArm === false) { f.hadArm = true; f.axeA = w.a; resetWeapon(f); }
+  if (f.off && f.armL) driveOff(f, dt);
 }
 function stepCombat(dt) {
   if (dt <= 0) return;
   var n = Math.max(2, Math.ceil(dt / 0.0045)), h = dt / n;
   n = Math.min(n, 6); h = dt / n;
-  for (var i = 0; i < n; i++) {
-    if (P.alive && !P.falling) { stepShield(P, h); if (P.armR) stepWeapon(P, h); poseArms(P); }
-    if (A.alive && !A.falling) { stepShield(A, h); if (A.armR) stepWeapon(A, h); poseArms(A); }
-    chopCheck(P); chopCheck(A);
-    hitTarget(P, A); hitTarget(A, P);
-  }
-  finishArms(P); finishArms(A);
+  combatLoop(n, h);
 }
 function finishArms(f) {
   if (!f.alive || f.falling) return;
@@ -2359,6 +2445,12 @@ function finishArms(f) {
   if (!isFinite(w.gx + w.gy + w.vx + w.vy + w.a + w.w + w.bx + w.by + w.bvx + w.bvy + f.shx + f.shy)) { f.axeA = f.face + 0.9; resetWeapon(f); stats.nanResets++; }
   f.axeA = w.a; f.axeW = w.w;
   f.axeSpeed = f.armR ? Math.min(40, weaponPower(f)) : 0;
+  if (f.off) {
+    var o = f.off;
+    if (!isFinite(o.gx + o.gy + o.vx + o.vy + o.a + o.w)) { withOff(f, offReset); stats.nanResets++; }
+    o.power = f.armL ? Math.min(40, withOff(f, weaponPower)) : 0;
+    if (!f.armR) f.axeSpeed = o.power;
+  }
   w.power = f.axeSpeed;
   var hd = axeHead(f);
   f.trail.push({ x: hd.x, y: hd.y, sp: f.axeSpeed });
@@ -2373,7 +2465,7 @@ function bashTarget(att, def) {
   if (d < s.r + 0.95 + 0.3 && closing > 2) {
     var nx = def.x - att.x, ny = def.y - att.y, nd = Math.hypot(nx, ny) || 1;
     knock(def, nx / nd, ny / nd, closing * 1.5 + 4);
-    def.stunT = 0.35; def.flash = 0.12;
+    def.stunT = 0.35; def.flash = 0.12; noteHit(def, att);
     if (def.isAI) def.ai.retreatT = Math.max(def.ai.retreatT, 0.6);
     att.vx *= -0.3; att.vy *= -0.3;
     att.bashHit = true;
@@ -2382,7 +2474,7 @@ function bashTarget(att, def) {
   }
 }
 
-var stats = { pHits: 0, aiHits: 0, blocks: 0, bashes: 0, aiSwings: 0, haftHits: 0, pDmg: 0, aiDmg: 0, nanResets: 0, mounts: 0, lastHit: null };
+var stats = { pHits: 0, aiHits: 0, blocks: 0, bashes: 0, aiSwings: 0, haftHits: 0, pDmg: 0, aiDmg: 0, nanResets: 0, mounts: 0, lastHit: null, ffaHits: 0, ffaDmg: 0, offHits: 0, smashes: 0, shieldsBroken: 0, unseats: 0, yanks: 0, shieldRips: 0, pickups: 0, aiPickups: 0, lastYank: null };
 
 // ---------- player input -> fighter commands ----------
 function playerCommands() {
@@ -2457,6 +2549,7 @@ function aiStroke(f, toT, dt, st) {
   st.t += dt;
   var rel = wrap(w.a - toT) * st.side; // >0 on the wind-up side
   var slow = 11.5 / D.wmax;
+  if (D.twin || D.hook) return aiThrust(f, toT, dt, st);
   if (D.zones[0].type === 'point' && !D.zones.some(function (z) { return z.type === 'edge'; })) {
     f.axeT = toT;
     if (st.ph === 'wind') { f.extT = 0; if (st.t > 0.3 && Math.abs(rel) < 0.3 || st.t > 1.2) { st.ph = 'swing'; st.t = 0; } }
@@ -2481,8 +2574,9 @@ function aiThink(f, o, dt) {
   var ai = f.ai;
   var dx = o.x - f.x, dy = o.y - f.y, dist = Math.hypot(dx, dy) || 0.001;
   // crippled (lost axe arm) or badly hurt: flee from the player
-  var badly = !f.armR || f.torso >= 3 || f.hits >= 6;
-  if (badly) ai.flee = true; else if (f.armR && f.torso < 2 && f.hits < 4) ai.flee = false;
+  var canHit = armed(f);
+  var badly = !canHit || f.torso >= 3 || f.hits >= 6 + f.tough;
+  if (badly) ai.flee = true; else if (canHit && f.torso < 2 && f.hits < 4) ai.flee = false;
   var fleeing = ai.flee;
   // look for a free disc now and then (fleeing: escape; chasing: ride-by attacks)
   ai.discT -= dt;
@@ -2509,7 +2603,7 @@ function aiThink(f, o, dt) {
   if (ai.discGoal && (ai.discGoal.rider || f.disc)) ai.discGoal = null;
   // v4: crippled AI heads for its portal on a disc, or a known heal if that's closer
   var escGoal = null;
-  if (fleeing && !f.armR) {
+  if (fleeing && !canHit) {
     if (f.disc && f.disc.portal && f.disc.portal.open) escGoal = f.disc.portal;
     else if (!f.disc) {
       var hd = ai.discGoal ? Math.hypot(ai.discGoal.x - f.x, ai.discGoal.y - f.y) : 1e9;
@@ -2525,6 +2619,7 @@ function aiThink(f, o, dt) {
   if (escGoal) goal = escGoal;
   if (ai.discGoal && !escGoal) goal = ai.discGoal;
   else if (escGoal) { /* keep escape goal */ }
+else if (!fleeing && ai.wGoal) goal = ai.wGoal;
   else if (fleeing) {
     // run away: pick a point opposite the player, biased along the coast-safe direction
     var ax = f.x - o.x, ay = f.y - o.y, al = Math.hypot(ax, ay) || 1;
@@ -2537,7 +2632,10 @@ function aiThink(f, o, dt) {
   if (f.disc && !(escGoal && escGoal === goal)) { dx = goal.x - f.x; dy = goal.y - f.y; }
   else if ((gdist > 5.5 || goal !== o) && f.knockT <= 0) {
     ai.pathT = (ai.pathT || 0) - dt;
-    if (ai.pathT <= 0 || ai.pathGoal !== goal) { ai.path = findPath(f, goal); ai.pathT = goal === o ? 0.5 : 0.8; ai.pathGoal = goal; }
+    if ((ai.pathT <= 0 || ai.pathGoal !== goal) && (foes.length < 2 || pathBudget > 0)) {
+      pathBudget--;
+      ai.path = findPath(f, goal); ai.pathT = (goal === o ? 0.5 : 0.8) * (foes.length < 2 ? 1 : 1 + 0.25 * foes.length + (gdist > 30 ? 1 : 0)); ai.pathGoal = goal;
+    }
     dx = goal.x - f.x; dy = goal.y - f.y;
     if (ai.path && ai.path.length) {
       var wp = ai.path[0];
@@ -2551,8 +2649,10 @@ function aiThink(f, o, dt) {
   if (ai.circleT <= 0) { ai.circleDir *= -1; ai.circleT = rr(1.2, 3); }
 
   // perceived player swing (reaction delay handled by think interval)
-  var oSwinging = o.armR && o.axeSpeed > 6.5 && !o.shieldMode;
+  var oSwinging = armed(o) && o.axeSpeed > 6.5 && !o.shieldMode;
   var reachA = weaponReach(f), hold = reachA + 0.35;
+  var WD = f.wpn.def;
+  if (WD.twin) { reachA = 2.15; hold = 2.3; } else if (WD.hook) { reachA = 2.6; hold = 2.9; }
 
   if (ai.thinkT <= 0) {
     ai.thinkT = rr(0.14, 0.26); // reaction delay
@@ -2560,7 +2660,7 @@ function aiThink(f, o, dt) {
     var dl = Math.hypot(dx, dy) || 0.001;
     var ux = dx / dl, uy = dy / dl;
     var px = -uy * ai.circleDir, py = ux * ai.circleDir;
-    var canFight = f.armR;
+    var canFight = canHit;
     if (f.disc) {
       // riding: steer the disc; swoop at the player, or run if fleeing
       if (fleeing) { mx = ux; my = uy; }
@@ -2572,11 +2672,11 @@ function aiThink(f, o, dt) {
       for (var pr = 1.5; pr <= 3 + sp0 * 0.35; pr += 1.0) {
         if (inObs(f.x + hx * pr, f.y + hy * pr, 1.1)) { mx = mx - hx * 1.5 + px * 0.8; my = my - hy * 1.5 + py * 0.8; break; }
       }
-    } else if (ai.discGoal || escGoal) {
+    } else if (ai.discGoal || escGoal || (ai.wGoal && goal === ai.wGoal)) {
       mx = ux; my = uy;
     } else if (fleeing) {
       mx = ux; my = uy;
-      if (!f.armR && f.armL && dist < 3.2 && Math.random() < 0.3) { f.bashReq = true; }
+      if (!canHit && f.armL && dist < 3.2 && Math.random() < 0.3) { f.bashReq = true; }
     } else if (ai.retreatT > 0 || !canFight) {
       mx = -ux * 0.9 + px * 0.4; my = -uy * 0.9 + py * 0.4;
       if (!canFight && f.armL && dist < 3.2 && Math.random() < 0.3) { f.bashReq = true; }
@@ -2598,27 +2698,29 @@ function aiThink(f, o, dt) {
     var committed = ai.stroke && (ai.stroke.ph === 'swing' || ai.stroke.bold);
     if (hasShield(f) && !committed && oSwinging && dist < weaponReach(o) + 2.5 && ai.guardT <= 0 && Math.random() < 0.6) { ai.guardT = rr(0.35, 0.6); ai.stroke = null; }
     if (hasShield(f) && !ai.stroke && dist < 2.8 && ai.guardT <= 0 && Math.random() < 0.1) { f.bashReq = true; ai.guardT = 0.3; }
-    if (f.armR && !fleeing && ai.guardT <= 0 && ai.retreatT <= 0 && !ai.stroke && dist < reachA + 1.6 && ai.coolT <= 0) {
+    if (canHit && !fleeing && ai.guardT <= 0 && ai.retreatT <= 0 && !ai.stroke && dist < reachA + 1.6 && ai.coolT <= 0) {
       var cur = wrap(f.wpn.a - toO), sd2 = Math.abs(cur) > 0.4 ? (cur > 0 ? 1 : -1) : (Math.random() < 0.5 ? 1 : -1);
       // usually come in from the side the foe's shield isn't covering
       if (hasShield(o) && Math.random() < 0.8) { var sp1 = shieldPos(o); sd2 = wrap(Math.atan2(sp1.y - f.y, sp1.x - f.x) - toO) > 0 ? -1 : 1; }
       ai.stroke = { ph: 'wind', t: 0, side: sd2, amp: rr(1.3, 1.9), lead: rr(1.0, 1.35), bold: Math.random() < 0.6 };
+    if (WD.smash) { ai.stroke.amp = rr(1.8, 2.2); ai.stroke.lead = rr(1.3, 1.6); }
     }
   }
-  if (ai.stroke && (!f.armR || fleeing || dist > reachA + 3.5 || (ai.retreatT > 0 && ai.stroke.ph === 'wind'))) ai.stroke = null;
+  if (ai.stroke && (!canHit || fleeing || dist > reachA + 3.5 || (ai.retreatT > 0 && ai.stroke.ph === 'wind'))) ai.stroke = null;
   ai.phase = ai.stroke ? ai.stroke.ph : 'idle';
 
   f.mv = { x: ai.mvx, y: ai.mvy, m: Math.hypot(ai.mvx, ai.mvy) };
   var guard = ai.guardT > 0 && hasShield(f);
   f.shieldMode = guard;
   if (guard) { f.shT = toO; }
-  else if (f.armR) {
+  else if (canHit) {
     if (ai.stroke) {
       var leadT = Math.atan2(o.y + o.vy * 0.12 - f.y, o.x + o.vx * 0.12 - f.x);
-      if (aiStroke(f, leadT, dt, ai.stroke)) { ai.side = ai.stroke.blocked ? ai.stroke.side : -ai.stroke.side; ai.stroke = null; ai.coolT = rr(0.5, 1.2); }
+      if (aiStroke(f, leadT, dt, ai.stroke)) { ai.side = ai.stroke.blocked ? ai.stroke.side : -ai.stroke.side; ai.stroke = null; ai.coolT = rr(0.5, 1.2) * (1 - 0.07 * f.tough) * (WD.twin ? 0.8 : f.wpn.key === 'sword' ? 1.5 : 1); }
     } else if (f.disc && Math.hypot(f.vx, f.vy) > 7) {
-      var va = Math.atan2(f.vy, f.vx); f.axeT = va + (wrap(toO - va) > 0 ? 1.4 : -1.4); f.extT = 1;
-    } else { f.axeT = toO + ai.side * 1.0; f.extT = 0.9; }
+      var va = Math.atan2(f.vy, f.vx); f.axeT = WD.zones[0].joust ? toO : va + (wrap(toO - va) > 0 ? 1.4 : -1.4); f.extT = 1;
+    } else if (WD.twin || WD.hook) { f.axeT = toO + 0.3; f.extT = WD.rest; }
+    else { f.axeT = toO + ai.side * 1.0; f.extT = 0.9; }
     f.shT = f.face - 1.35;
   } else { f.shT = f.face - 1.35; }
   if (aiChopUpdate(f, goal, dt)) { /* chopping a wall or tree: movement and axe set above */ }
@@ -2643,6 +2745,7 @@ function stepFighter(f, dt) {
     var d = f.disc;
     var DACC = 15, DMAX = 6.2 * 2.75, DFR = 0.75;
     if (regionAt(f.x, f.y) === RT.tundra) DFR = 0.5;
+    if (d.tier) { var TR = TIERS[d.tier]; DMAX *= TR.speed; DACC *= TR.acc; DFR *= TR.grip; }
     d.vx += mv.x * DACC * dt; d.vy += mv.y * DACC * dt;
     var dfr = Math.exp(-(f.knockT > 0 ? 0.5 : DFR * (mv.m > 0 ? 0.35 : 1)) * dt);
     d.vx *= dfr; d.vy *= dfr;
@@ -2660,11 +2763,12 @@ function stepFighter(f, dt) {
     if (icy) FR = 3.0; // tundra: a bit more slide
     f.vx += mv.x * ACC * dt; f.vy += mv.y * ACC * dt;
     var frRate = f.knockT > 0 ? 1.6 : FR * (mv.m > 0 ? 0.45 : 1);
-    if (surf) frRate += 1.5;
+    if (surf && !(f.flyT > 0)) frRate += 1.5;
     var fr = Math.exp(-frRate * dt);
     f.vx *= fr; f.vy *= fr;
     var v = Math.hypot(f.vx, f.vy);
     var vmax = f.bashT > 0 ? MAXV * 1.6 : (f.knockT > 0 ? MAXV * 2.4 : MAXV);
+    if (f.flyT > 0) vmax = 30;
     if (v > vmax) { f.vx *= vmax / v; f.vy *= vmax / v; v = vmax; }
     var ox = f.x, oy = f.y;
     f.x += f.vx * dt; f.y += f.vy * dt;
@@ -2672,7 +2776,7 @@ function stepFighter(f, dt) {
     collideObstacles(f);
     keepAISafe(f, ox, oy);
     // step onto a disc
-    if (f.mountCd <= 0 && !f.falling) { var nd = discUnder(f); if (nd) mountDisc(f, nd); }
+    if (f.mountCd <= 0 && !f.falling && !(f.flyT > 0)) { var nd = discUnder(f); if (nd) mountDisc(f, nd); }
   }
 
   updateFacing(f, v, dt);
@@ -2684,6 +2788,10 @@ function stepFighter(f, dt) {
   f.knockT = Math.max(0, f.knockT - dt);
   f.stunT = Math.max(0, f.stunT - dt);
   f.flash = Math.max(0, f.flash - dt);
+  f.flyT = Math.max(0, f.flyT - dt);
+  f.shAsideT = Math.max(0, f.shAsideT - dt);
+  f.pickCd = Math.max(0, f.pickCd - dt);
+  if (f.shAsideT > 0 || f.shieldBroken) f.shieldMode = false;
 
   // hazards: deep water, lava, pits (riders float over them on the disc)
   checkHazards(f);
@@ -2745,6 +2853,8 @@ function endRound(winner, text) {
   if (round.over) return;
   round.over = true; round.t = 0; round.winner = winner; round.text = text;
   if (winner === 'p') score.p++; else if (winner === 'a') score.a++;
+  round.next = winner === 'p' ? run.round + 1 : winner === 'ep' ? run.round : 1;
+  if (winner === 'p' || winner === 'ep') saveBest(round.next);
 }
 
 function update(dt) {
@@ -2753,44 +2863,10 @@ function update(dt) {
   if (round.over) {
     round.t += dt;
     // let falls finish animating
-    if (P.falling && P.alive) stepFighter(P, dt);
-    if (A.falling && A.alive) stepFighter(A, dt);
-    if (round.t > 3.2) nextRound();
-  } else {
-    playerCommands();
-    if (pendingBash > 0) { pendingBash -= dt; if (pendingBash <= 0) { pendingBash = 0; P.bashReq = true; } }
-    aiThink(A, P, dt);
-    stepFighter(P, dt);
-    stepFighter(A, dt);
-
-    stepCombat(dt);
-    bashChop(P); bashChop(A);
-    bashTarget(P, A);
-    bashTarget(A, P);
-    stepDiscs(dt);
-    checkPortalAndHeal(P); checkPortalAndHeal(A);
-    if (!P.alive && P.disc) { P.disc.rider = null; P.disc = null; }
-    if (!A.alive && A.disc) { A.disc.rider = null; A.disc = null; }
-
-    // body separation
-    if (!P.falling && !A.falling && P.alive && A.alive) {
-      var dd = Math.hypot(P.x - A.x, P.y - A.y), minD = 1.75;
-      if (dd < minD && dd > 0.001) {
-        var px = (P.x - A.x) / dd, py = (P.y - A.y) / dd, push = (minD - dd) / 2;
-        P.x += px * push; P.y += py * push; A.x -= px * push; A.y -= py * push;
-      }
-    }
-
-    var pDead = !P.alive || P.falling, aDead = !A.alive || A.falling;
-    if (pDead || aDead) {
-      var why = function (f) { if (!f.falling) return ''; return f.fallWhy === 'pit' ? ' (pit)' : f.fallWhy === 'lava' ? ' (lava)' : f.fallWhy === 'water' ? ' (drowned)' : ' (fell off)'; };
-      if (pDead && aDead) endRound(null, 'DRAW');
-      else if (aDead) endRound('p', 'YOU WIN' + why(A));
-      else endRound('a', 'YOU LOSE' + why(P));
-    }
-  }
-
-  for (var i = 0; i < parts.length; i++) {
+    for (var fi = 0; fi < all.length; fi++) if (all[fi].falling && all[fi].alive) stepFighter(all[fi], dt);
+    if (round.winner === 'p' && round.t > 3.2) nextRound();
+  } else updateWorld(dt);
+for (var i = 0; i < parts.length; i++) {
     var q = parts[i];
     q.x += q.vx * dt; q.y += q.vy * dt; q.a += q.w * dt;
     var f2 = Math.exp(-2.2 * dt); q.vx *= f2; q.vy *= f2; q.w *= f2;
@@ -2925,8 +3001,9 @@ function chopCheck(f) {
   var sp = weaponPower(f);
   if (sp < CHOP_REARM && simTime - (f.chopLast || -9) > 0.26) { f.chopDone = false; f.chopSp = 0; }
   if (!isDestructible(best)) return;
-  if (sp < CHOP_MIN || f.chopDone) return;
+  if (sp < (D.smash ? 7 : CHOP_MIN) || f.chopDone) return;
   var dmg = (Math.min(sp, 18) - CHOP_MIN) * CHOP_K * D.chop;
+  if (D.smash) dmg = Math.max(dmg, 90 + sp * 10);
   f.chopLast = simTime; f.chopDone = true; f.chopSp = sp;
   var fx = h.x - f.x, fy = h.y - f.y, fl = Math.hypot(fx, fy) || 1;
   damageObs(best, dmg, bc.x, bc.y, fx / fl, fy / fl, f.isAI);
@@ -3142,12 +3219,22 @@ function drawArm(f, arm, skin, suit) {
 }
 function drawHand(f, arm, skin) { circle(f.x + arm.hx, f.y + arm.hy, 0.19, skin, '#1d1712', 1.5 / cam.zoom); }
 
-function drawAxe(f) {
-  var w = f.wpn, D = w.def, lw = 1.5 / cam.zoom;
-  var hot = f.axeSpeed > 12.5;
+function drawAxe(f, off) {
+  var w = off || f.wpn;
+  drawShape(w.key, f.x + w.gx, f.y + w.gy, w.a, (off ? off.power : f.axeSpeed) > 12.5, 1);
+  var D = w.def, hot = f.axeSpeed > 12.5;
+  if (D.chain) {
+    var tx = f.x + w.gx + Math.cos(w.a) * D.len, ty = f.y + w.gy + Math.sin(w.a) * D.len;
+    for (var i = 1; i < 6; i++) circle(tx + (f.x + w.bx - tx) * i / 6, ty + (f.y + w.by - ty) * i / 6, 0.07, '#9a9a92');
+    circle(f.x + w.bx, f.y + w.by, D.chain.r, hot ? '#ffb050' : '#55585c', '#1a1a1a', 2 / cam.zoom);
+    circle(f.x + w.bx - 0.1, f.y + w.by - 0.1, 0.1, '#a0a0a0');
+  }
+}
+function drawShape(key, x, y, a, hot, sc) {
+  var D = WEAPONS[key], lw = 1.5 / cam.zoom / sc, w = { key: key };
   var steel = hot ? '#ffd27a' : '#b4b6b0';
-  ctx.save(); ctx.translate(f.x + w.gx, f.y + w.gy); ctx.rotate(w.a);
-  ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(a); if (sc !== 1) ctx.scale(sc, sc);
+ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
   if (w.key === 'axe') {
     seg(D.butt, 0, D.len, 0, '#6b4a2b', 0.16);
     ctx.translate(D.head, 0); ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw;
@@ -3156,6 +3243,8 @@ function drawAxe(f) {
       ctx.lineTo(0.36, sd * 0.55); ctx.quadraticCurveTo(0, sd * 0.78, -0.36, sd * 0.55); ctx.closePath(); ctx.fill(); ctx.stroke();
       seg(-0.3, sd * 0.6, 0.3, sd * 0.6, hot ? '#fff2c0' : '#f4f4ee', 0.07);
     }
+  } else if (w.key === 'maul' || w.key === 'daggers' || w.key === 'sickle') {
+    drawNewShape(key, D, steel, lw, hot);
   } else if (w.key === 'sword' || w.key === 'zweihander') {
     var bw = w.key === 'sword' ? 0.11 : 0.16;
     seg(D.butt, 0, 0.3, 0, '#4a3020', 0.15);
@@ -3173,12 +3262,6 @@ function drawAxe(f) {
     seg(0.45, -0.3, 0.45, 0.3, '#777770', 0.14);
   }
   ctx.restore();
-  if (D.chain) {
-    var tx = f.x + w.gx + Math.cos(w.a) * D.len, ty = f.y + w.gy + Math.sin(w.a) * D.len;
-    for (var i = 1; i < 6; i++) circle(tx + (f.x + w.bx - tx) * i / 6, ty + (f.y + w.by - ty) * i / 6, 0.07, '#9a9a92');
-    circle(f.x + w.bx, f.y + w.by, D.chain.r, hot ? '#ffb050' : '#55585c', '#1a1a1a', 2 / cam.zoom);
-    circle(f.x + w.bx - 0.1, f.y + w.by - 0.1, 0.1, '#a0a0a0');
-  }
 }
 
 function drawShield(f) {
@@ -3189,9 +3272,9 @@ function drawShield(f) {
 }
 
 function drawFighter(f) {
-  if (!f.alive && f.falling) return; // fully fallen
-  var skin = f.isAI ? '#b9a58c' : '#d8c3a5', suit = f.isAI ? '#4d5560' : '#4a3326';
-  var sleeve = f.isAI ? '#6c7684' : '#7a5440';
+  if (!f.alive && (f.falling || f.escaped)) return; // fully fallen
+  var skin = f.isAI ? '#b9a58c' : '#d8c3a5', suit = f.isAI ? (f.suit || '#4d5560') : '#4a3326';
+  var sleeve = f.isAI ? (f.sleeve || '#6c7684') : '#7a5440';
   var k = 1;
   ctx.save();
   if (f.falling) {
@@ -3211,7 +3294,8 @@ function drawFighter(f) {
   }
   drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head });
   if (f.armL) drawArm(f, f.ikL, skin, sleeve);
-  if (hasShield(f)) drawShield(f);
+  if (ownsShield(f)) drawShield(f);
+  if (f.off && f.armL) { drawAxe(f, f.off); drawHand(f, f.ikL, skin); }
   if (f.armR) {
     drawArm(f, f.ikR, skin, sleeve);
     drawAxe(f);
@@ -3252,11 +3336,15 @@ function drawDisc(d) {
   var pulse = 0.75 + 0.25 * Math.sin(simTime * 4 + d.x);
   ctx.save();
   ctx.translate(d.x, d.y);
-  circle(0, 0, d.r * 1.25, 'rgba(90,220,255,' + (0.10 * pulse) + ')');
-  circle(0, 0, d.r, 'rgba(40,70,90,0.55)', 'rgba(120,235,255,' + pulse + ')', 2.5 / z * 1.2);
-  circle(0, 0, d.r * 0.62, null, 'rgba(170,245,255,' + (0.8 * pulse) + ')', 2 / z);
-  circle(0, 0, d.r * 0.18, 'rgba(200,250,255,0.9)');
-  ctx.restore();
+  var TR = TIERS[d.tier || 0], rgb = 'rgba(' + TR.rgb + ',';
+  if (d.tier) pulse = 0.7 + 0.3 * Math.sin(simTime * (4 + 4 * d.tier) + d.x);
+  circle(0, 0, d.r * (1.25 + 0.15 * (d.tier || 0)), rgb + ((0.10 + 0.06 * (d.tier || 0)) * pulse) + ')');
+  circle(0, 0, d.r, TR.fill, rgb + pulse + ')', 2.5 / z * (1.2 + 0.4 * (d.tier || 0)));
+  circle(0, 0, d.r * 0.62, null, rgb + (0.8 * pulse) + ')', 2 / z);
+  if (d.tier === 2) circle(0, 0, d.r * 0.4, null, 'rgba(255,190,150,' + pulse + ')', 2 / z);
+  circle(0, 0, d.r * 0.18, TR.col);
+  drawPips(d.id, d.r * 1.0, TR.col, 0.16);
+ctx.restore();
 }
 
 function drawPortal(po) {
@@ -3272,6 +3360,8 @@ function drawPortal(po) {
     ctx.restore();
   }
   ctx.globalAlpha = 1;
+  if (P.disc === po.disc) circle(0, 0, po.r * (1.25 + 0.1 * Math.sin(simTime * 6)), null, '#ffffff', 3 / z);
+  drawPips(po.disc.id, po.r * 1.12, po.col, 0.24);
   ctx.restore();
 }
 function drawHeal(h) {
@@ -3316,7 +3406,8 @@ function drawWorld() {
     circle(p.x, p.y, p.r * 1.05, '#ff7a20');
   }
   ctx.globalAlpha = 1;
-
+  drawBlood();
+  for (var wi5 = 0; wi5 < map.picks.length; wi5++) if (inView(map.picks[wi5].x, map.picks[wi5].y, 3)) drawPick(map.picks[wi5]);
   for (var pi4 = 0; pi4 < map.portals.length; pi4++) if (inView(map.portals[pi4].x, map.portals[pi4].y, 4)) drawPortal(map.portals[pi4]);
   for (var hi4 = 0; hi4 < map.heals.length; hi4++) if (inView(map.heals[hi4].x, map.heals[hi4].y, 3)) drawHeal(map.heals[hi4]);
   for (var di = 0; di < map.discs.length; di++) drawDisc(map.discs[di]);
@@ -3345,8 +3436,9 @@ function drawWorld() {
   }
 
   drawChips();
-  drawTrail(P); drawTrail(A);
-  drawFighter(A);
+  for (var fi5 = 0; fi5 < foes.length; fi5++) if (inView(foes[fi5].x, foes[fi5].y, 7)) drawTrail(foes[fi5]);
+  drawTrail(P);
+  for (var fj5 = 0; fj5 < foes.length; fj5++) if (inView(foes[fj5].x, foes[fj5].y, 7)) drawFighter(foes[fj5]);
   drawFighter(P);
   ctx.restore();
 }
@@ -3372,11 +3464,13 @@ function draw() {
   if (SHOW_RADAR) drawRadar(); // radar kept but hidden while SHOW_RADAR is false
   drawControls();
   drawHud();
-  if (!round.over) drawMsgs();
+  if (!round.over) { drawMsgs(); drawBanner(); }
+  drawSoundPrompt();
   if (round.over) drawRoundOver();
 }
 
-function drawArrow() {
+function drawArrow() { for (var i = 0; i < foes.length; i++) if (!foes[i].escaped && (foes[i].alive || foes.length === 1)) drawArrowFor(foes[i]); }
+function drawArrowFor(A) {
   if (!A.alive && !A.falling) return;
   var s = w2s(A.x, A.y);
   var m = 26;
@@ -3390,7 +3484,7 @@ function drawArrow() {
   var ang = Math.atan2(dy, dx);
   ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang);
   ctx.globalAlpha = 0.85;
-  ctx.fillStyle = '#8fa3b8'; ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2;
+  ctx.fillStyle = A.arrow || '#8fa3b8'; ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -11); ctx.lineTo(-5, 0); ctx.lineTo(-10, 11); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.restore(); ctx.globalAlpha = 1;
 }
@@ -3455,10 +3549,13 @@ function drawControls() {
   }
   var b = shieldBtn;
   ctx.globalAlpha = 0.9;
+  if (ownsShield(P)) {
   circle(b.x, b.y, b.r, shieldMode ? '#b08a4a' : 'rgba(40,32,24,0.75)', '#d8ccb0', 2);
   ctx.fillStyle = shieldMode ? '#1d1712' : '#e8dcc0';
   ctx.font = 'bold ' + Math.round(b.r * 0.36) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.fillText('SHIELD', b.x, b.y);
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   var db = discBtn, on = !!P.disc;
   ctx.globalAlpha = on ? 0.95 : 0.35;
   circle(db.x, db.y, db.r, on ? '#2a7f9a' : 'rgba(40,32,24,0.6)', on ? '#bff4ff' : '#d8ccb0', 2);
@@ -3472,6 +3569,7 @@ function drawControls() {
 function lostList(f) {
   var m = [];
   if (!f.armR) m.push(f.wpn.key === 'axe' ? 'axe arm' : 'weapon arm'); if (!f.armL) m.push(f.wpn.def.shield ? 'shield arm' : 'off arm');
+  if (f.shieldBroken && f.armL) m.push('shield');
   if (f.torso > 0) m.push('body ' + f.torso + '/4');
   return m.join(', ');
 }
@@ -3481,47 +3579,58 @@ function drawHud() {
   ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 4, y - 4, 150, 34);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
   ctx.fillText(P.wpn.desync > 0.5 ? 'OUT OF SYNC' : 'SWING POWER', x, y + 9);
-  var pw = clamp(P.axeSpeed / 14, 0, 1);
+  var pw = clamp(Math.max(P.axeSpeed, P.off ? P.off.power : 0) / 14, 0, 1);
   ctx.fillStyle = '#3a3028'; ctx.fillRect(x, y + 15, 140, 9);
   ctx.fillStyle = pw > 9.5 / 14 ? '#c8402c' : '#c9a45a'; ctx.fillRect(x, y + 15, 140 * pw, 9);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif';
-  ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI', x, y + 44);
-  if (score.escP || score.escA) { ctx.font = '11px sans-serif'; ctx.fillText('escapes ' + score.escP + ' - ' + score.escA + ' (half win)', x, y + 58); ctx.font = 'bold 12px sans-serif'; }
+  var left = foesLeft();
+  ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineJoin = 'round';
+  var hl = 'ROUND ' + run.round + '   ' + left + (left === 1 ? ' ENEMY LEFT' : ' ENEMIES LEFT');
+  ctx.font = 'bold 13px sans-serif'; ctx.strokeText(hl, x, y + 45); ctx.fillText(hl, x, y + 45);
   ctx.font = '11px sans-serif';
-  var yy = y + 60 + ((score.escP || score.escA) ? 14 : 0);
-  var lp = lostList(P), la = lostList(A);
-  if (lp) { ctx.fillText('You lost: ' + lp, x, yy); yy += 14; }
-  if (la) { ctx.fillText('AI lost: ' + la, x, yy); yy += 14; }
-  if (P.disc) { ctx.fillStyle = '#9fe8ff'; ctx.fillText('On disc: DISC button or double-tap SHIELD to hop off', x, yy); }
-  // seed small bottom-left
+  var yy = y + 61;
+  function line(t) { ctx.strokeText(t, x, yy); ctx.fillText(t, x, yy); yy += 14; }
+  line(P.wpn.def.name + (P.wpn.def.hands === 2 && !P.armL ? ' (weak: one arm)' : '') + (run.best > 1 ? '   best: round ' + run.best : ''));
+  var lp = lostList(P), la = A.alive ? lostList(A) : '';
+  if (lp) line('You lost: ' + lp);
+  if (la) line('Foe lost: ' + la);
+  if (P.disc) { ctx.fillStyle = TIERS[P.disc.tier || 0].col; line(TIERS[P.disc.tier || 0].name + ' disc: ' + (gp.connected ? 'R1' : 'DISC button') + ' to hop off'); }
+// seed small bottom-left
   ctx.globalAlpha = 0.6;
   ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
-  ctx.textAlign = 'center'; ctx.fillText('Bile v5.0 · seed ' + map.seed + (WEAPON_PICK !== 'axe' ? ' · ' + WEAPON_PICK : ''), W / 2, H - 6); ctx.textAlign = 'left';
+  ctx.textAlign = 'center'; ctx.fillText('Bile v5.1 · seed ' + map.seed + (WEAPON_PICK !== 'axe' ? ' · ' + WEAPON_PICK : ''), W / 2, H - 6); ctx.textAlign = 'left';
   ctx.globalAlpha = 1;
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
     ctx.textAlign = 'center';
-    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash · E / Space = hop off disc', W / 2, H - 8);
+    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash · E / Space = hop off disc', W / 2, H - 20);
     ctx.textAlign = 'left';
     ctx.globalAlpha = 1;
   }
 }
 function drawRoundOver() {
-  ctx.fillStyle = 'rgba(0,0,0,' + (0.45 * clamp(round.t / 0.5, 0, 1)) + ')';
+  ctx.fillStyle = 'rgba(0,0,0,' + (0.55 * clamp(round.t / 0.5, 0, 1)) + ')';
   ctx.fillRect(0, 0, W, H);
   ctx.textAlign = 'center';
-  ctx.fillStyle = (round.winner === 'p' || round.winner === 'ep') ? '#e8dcc0' : '#e0705a';
-  ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.11) + 'px sans-serif';
-  ctx.fillText(round.text, W / 2, H / 2 - 10);
-  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 18px sans-serif';
-  ctx.fillText('YOU ' + score.p + '  -  ' + score.a + ' AI' + ((score.escP || score.escA) ? '   escapes ' + score.escP + ' - ' + score.escA : ''), W / 2, H / 2 + 26);
-  ctx.font = '13px sans-serif'; ctx.globalAlpha = 0.8;
-  ctx.fillText('tap for next round', W / 2, H / 2 + 52);
+  var won = round.winner === 'p', esc = round.winner === 'ep';
+  ctx.fillStyle = (won || esc) ? '#e8dcc0' : '#e0705a';
+  ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.1) + 'px sans-serif';
+  ctx.fillText(round.text, W / 2, H / 2 - 30, W - 20);
+  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 17px sans-serif';
+  var nn = Math.min(MAX_FOES, round.next);
+  ctx.fillText(won ? 'Next: round ' + round.next + ' - ' + nn + ' enemies' + (round.next > MAX_FOES ? ' (tougher)' : '') : esc ? 'Fully healed. Round ' + round.next + ' kept.' : 'You reached round ' + run.round, W / 2, H / 2 + 4, W - 20);
+  ctx.font = '13px sans-serif'; ctx.globalAlpha = 0.85;
+  ctx.fillText('Best: round ' + Math.max(run.best, run.round), W / 2, H / 2 + 26);
+  if (round.t > 0.8) {
+    var bw = 170, bh = 40, by = H / 2 + 44;
+    ctx.globalAlpha = 1; ctx.fillStyle = '#3a2e24'; ctx.fillRect(W / 2 - bw / 2, by, bw, bh);
+    ctx.strokeStyle = '#c9a45a'; ctx.lineWidth = 2; ctx.strokeRect(W / 2 - bw / 2, by, bw, bh);
+    ctx.fillStyle = '#f4e8c8'; ctx.font = 'bold 16px sans-serif';
+    ctx.fillText((won || esc ? 'CONTINUE' : 'RESTART') + (gp.connected ? '  (X)' : ''), W / 2, by + 26);
+  }
   ctx.globalAlpha = 1;
   ctx.textAlign = 'left';
 }
-
-
 
 // ---------- v4.2: procedural sound (Web Audio, no files) ----------
 var SFX = { ctx: null, master: null, comp: null, noise: null, voices: 0, muted: false, hum: null, humGain: null, played: {}, unlocked: false, maxVoices: 14 };
@@ -3543,14 +3652,38 @@ function sfxInit() {
   } catch (e) { SFX.ctx = null; }
   return SFX.ctx;
 }
+// v5.1: iOS / Safari unlock. Gamepad presses are not a user gesture, so touch/click/key must do it.
+var IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+function audioSessionPlayback() {
+  try { if (navigator.audioSession && navigator.audioSession.type !== 'playback') navigator.audioSession.type = 'playback'; } catch (e) {}
+}
+audioSessionPlayback();
+function sfxLocked() { return !!(window.AudioContext || window.webkitAudioContext) && (!SFX.ctx || SFX.ctx.state !== 'running'); }
 function sfxUnlock() {
+  audioSessionPlayback();
   var c = sfxInit();
-  if (c && c.state === 'suspended') { try { c.resume(); } catch (e) {} }
+  if (c && c.state !== 'running') {
+    try { var pr = c.resume(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+    try { // a one-sample silent buffer started inside the gesture wakes WebKit audio
+      var sb = c.createBufferSource(); sb.buffer = c.createBuffer(1, 1, 22050); sb.connect(c.destination); sb.start(0);
+    } catch (e2) {}
+  }
   SFX.unlocked = !!c;
 }
-['pointerdown', 'touchstart', 'mousedown', 'keydown'].forEach(function (ev) {
-  window.addEventListener(ev, sfxUnlock, { capture: true, passive: true });
+['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'click', 'keydown'].forEach(function (ev) {
+  window.addEventListener(ev, function () { if (ev === 'pointerdown') SFX.wasLocked = sfxLocked(); sfxUnlock(); }, { capture: true, passive: true });
 });
+document.addEventListener('visibilitychange', function () { if (!document.hidden && SFX.ctx && SFX.ctx.state !== 'running') { try { var pr = SFX.ctx.resume(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {} } });
+function drawSoundPrompt() {
+  if (SFX.muted || !sfxLocked()) return;
+  ctx.save();
+  ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  var t = 'Tap to enable sound', tw = ctx.measureText(t).width + 20, x = W - tw / 2 - 10, y = 66;
+  ctx.fillStyle = 'rgba(40,32,24,0.8)'; ctx.fillRect(x - tw / 2, y - 12, tw, 24);
+  ctx.strokeStyle = '#c9a45a'; ctx.lineWidth = 1.5; ctx.strokeRect(x - tw / 2, y - 12, tw, 24);
+  ctx.fillStyle = '#f4e8c8'; ctx.fillText(t, x, y + 1);
+  ctx.restore();
+}
 function sfxReady() { return SFX.ctx && SFX.ctx.state === 'running' && !SFX.muted; }
 function sfxCount(name) { SFX.played[name] = (SFX.played[name] || 0) + 1; }
 function voiceOk() { return SFX.voices < SFX.maxVoices; }
@@ -3591,6 +3724,17 @@ function tone(o) {
   track(osc);
 }
 var SND = {
+  smash: function (k) {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('smash');
+    var v = clamp(k / 14, 0.4, 1);
+    tone({ f0: 120, f1: 35, dur: 0.35, vol: 0.7 * v });
+    nBurst({ type: 'lowpass', f0: 900, f1: 150, dur: 0.3, vol: 0.6 * v });
+  },
+  pickup: function () {
+    if (!sfxReady() || !voiceOk()) return; sfxCount('pickup');
+    tone({ wave: 'triangle', f0: 520, f1: 780, dur: 0.12, vol: 0.25 });
+    tone({ wave: 'triangle', f0: 1040, f1: 1100, dur: 0.18, vol: 0.15, delay: 0.07 });
+  },
   whoosh: function (sp) {
     if (!sfxReady() || !voiceOk()) return; sfxCount('whoosh');
     var k = clamp(sp / 14, 0.15, 1);
@@ -3710,7 +3854,7 @@ function humStart() {
 function humUpdate() {
   var rider = null;
   if (typeof P !== 'undefined' && P && P.disc && !P.falling) rider = P;
-  else if (typeof A !== 'undefined' && A && A.disc && !A.falling) rider = A;
+  else if (typeof A !== 'undefined' && A && A.disc && !A.falling && (foes.length < 2 || nearP(A, 30))) rider = A;
   if (!rider || !SFX.ctx) {
     if (SFX.humGain && SFX.humGain.gain.value > 0) SFX.humGain.gain.setTargetAtTime(0, SFX.ctx.currentTime, 0.08);
     return;
@@ -3736,7 +3880,7 @@ function toggleMute() { sfxUnlock(); setMuted(!SFX.muted); }
   var b = document.getElementById('mute');
   if (!b) return;
   b.textContent = SFX.muted ? '\uD83D\uDD07' : '\uD83D\uDD0A';
-  b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); toggleMute(); });
+  b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); if (SFX.wasLocked && !SFX.muted) { sfxUnlock(); return; } toggleMute(); });
   b.addEventListener('click', function (e) { e.preventDefault(); });
 })();
 
@@ -3757,7 +3901,7 @@ function sndWatch(dt) {
   }
   sndPrev.px = P.x; sndPrev.py = P.y;
   var pd = !!P.disc, ad = !!A.disc;
-  if ((pd && !sndPrev.pDisc) || (ad && !sndPrev.aDisc)) SND.mount();
+  if ((pd && !sndPrev.pDisc) || (ad && !sndPrev.aDisc && (foes.length < 2 || nearP(A, 30)))) SND.mount();
   sndPrev.pDisc = pd; sndPrev.aDisc = ad;
   humUpdate();
   if (round.over && !sndPrev.over) {
@@ -3765,6 +3909,625 @@ function sndWatch(dt) {
     if (w === 'p' || w === 'ep') SND.win(); else if (w === 'a' || w === 'ea') SND.lose();
   }
   sndPrev.over = round.over;
+}
+
+
+// ================= v5.1 =================
+var MAX_FOES = 6;
+var run = { round: 1, best: 1 };
+try { run.best = Math.max(1, parseInt(localStorage.getItem('bileBest') || '1', 10) || 1); } catch (e) {}
+(function () { var m = /[?&]round=(\d+)/.exec(location.search); if (m) run.round = clamp(parseInt(m[1], 10), 1, 30); })();
+function saveBest(r) { if (r > run.best) { run.best = r; try { localStorage.setItem('bileBest', String(r)); } catch (e) {} } }
+var foes = [], all = [], pathBudget = 1;
+function alive(f) { return f.alive && !f.falling; }
+function dist2(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+function nearP(o, r) { return !P || dist2(o, P) < r; }
+function foesLeft() { var n = 0; for (var i = 0; i < foes.length; i++) if (alive(foes[i])) n++; return n; }
+
+// ---------- progressive islands ----------
+var UNLOCK = { desert: 2, rocky: 2, tundra: 3, dense: 3, pits: 4, cavern: 5, castle: 6, lava: 8 };
+var UNLOCK_TXT = { 1: 'Open meadows', 2: 'Desert and rocky ground', 3: 'Tundra and deep forest', 4: 'Pit fields', 5: 'Caverns', 6: 'Castle mazes', 7: 'Bigger mazes', 8: 'Lava!', 9: 'The lava spreads' };
+function islandDiff(r) {
+  var k = clamp((r - 1) / 9, 0, 1), m = clamp((r - UNLOCK.castle) / 6, 0, 1), lv = r - UNLOCK.lava;
+  return { r: r,
+    forest: r < UNLOCK.dense ? 0.07 + 0.04 * (r - 1) : Math.min(0.9, 0.6 + 0.06 * (r - UNLOCK.dense)),
+    clump: 0.022 + 0.04 * k, treeShare: r === 1 ? 1 : 0.45,
+    pits: r < UNLOCK.pits ? 0 : Math.min(0.32, 0.14 + 0.025 * (r - UNLOCK.pits)),
+    struct: 1.08 - 0.25 * clamp((r - UNLOCK.cavern) / 6, 0, 1), // <1 grows castles and caverns
+    loops: 1.6 - 1.1 * m, court: 1 - 0.6 * m, tight: 0.1 + 0.6 * m,
+    lava: lv < 0 ? 0 : Math.min(14, 2 + lv * 2), lavaSize: lv < 0 ? 1 : Math.min(1.6, 1 + lv * 0.12), lavaSpread: lv < 1 ? 0 : Math.min(8, lv * 2) };
+}
+function islandTypes(n) {
+  var r = map.diff.r, open = ['plains', 'grass'], dense = ['forest'], must = [];
+  ['desert', 'tundra'].forEach(function (t) { if (r >= UNLOCK[t]) { open.push(t); if (r === UNLOCK[t]) must.push(t); } });
+  ['rocky', 'pits', 'cavern', 'castle'].forEach(function (t) { if (r >= UNLOCK[t]) { dense.push(t); if (r === UNLOCK[t]) must.push(t); } });
+  if (r === UNLOCK.dense) must.push('forest');
+  if (r >= UNLOCK.lava) must.push('pits');
+  if (r > UNLOCK.castle && rnd() < 0.8) must.push('castle');
+  if (r > UNLOCK.cavern && rnd() < 0.5) must.push('cavern');
+  var types = must.slice();
+  var nOpen = types.filter(isOpenType).length, nDense = types.length - nOpen;
+  shuffle(open);
+  for (var i = 0; nOpen < 2; i++) { var o = open[i % open.length]; if (types.indexOf(o) >= 0 && i < open.length) continue; types.push(o); nOpen++; }
+  var want = r === 1 ? 1 : r < 4 ? 2 : r < 7 ? 2 + Math.floor(rnd() * 2) : 3 + Math.floor(rnd() * 2);
+  shuffle(dense);
+  for (var j = 0; nDense < want; j++) { var d = dense[j % dense.length]; if (j < dense.length && types.indexOf(d) >= 0) continue; if (d === 'castle' || d === 'cavern') { if (types.indexOf(d) >= 0) d = 'forest'; } types.push(d); nDense++; }
+  while (types.length < n) {
+    var pool = r > 1 && rnd() < Math.min(0.6, 0.15 + r * 0.05) ? dense.filter(function (t) { return t !== 'castle' && t !== 'cavern'; }) : open;
+    types.push(pool[Math.floor(rnd() * pool.length)]);
+  }
+  return types.slice(0, Math.max(n, 0));
+}
+
+// ---------- disc tiers and pickups ----------
+var TIERS = [
+  { name: 'Blue', speed: 1, acc: 1, grip: 1, col: '#6fd8ff', rgb: '100,215,255', fill: 'rgba(40,70,90,0.55)' },
+  { name: 'Yellow', speed: 1.35, acc: 1.35, grip: 0.9, col: '#ffd83a', rgb: '255,216,58', fill: 'rgba(110,90,20,0.6)' },
+  { name: 'Red turbo', speed: 1.8, acc: 1.4, grip: 0.6, col: '#ff3b30', rgb: '255,59,48', fill: 'rgba(120,25,20,0.65)' }
+];
+var PICK_W = { sword: 4, daggers: 3.6, sickle: 3.4, flail: 3.2, axe: 0.5, zweihander: 0.9, lance: 0.7, maul: 0.9 };
+var RARE = { zweihander: 1, lance: 1, maul: 1 };
+function pickKey(skip, rareOnly) {
+  var tot = 0, k, list = [];
+  var ws = [];
+  for (k in PICK_W) { if (k === WEAPON_PICK || (rareOnly && !RARE[k])) continue; var dup = skip.indexOf(k) >= 0; if (dup && RARE[k]) continue; var wt = PICK_W[k] * (dup ? 0.3 : 1); list.push(k); ws.push(wt); tot += wt; }
+  var r = rnd() * tot;
+  for (var i = 0; i < list.length; i++) { r -= ws[i]; if (r <= 0) return list[i]; }
+  return list[0] || 'sword';
+}
+function placeV51() {
+  var ds = map.discs, yellows = 0;
+  for (var i = 0; i < ds.length; i++) { ds[i].tier = 0; if (i > 0 && yellows < 2 && rnd() < 0.3) { ds[i].tier = 1; yellows++; } }
+  if (ds.length && rnd() < 0.25) ds[0].tier = 2; // first disc is the best hidden
+  for (var j = 0; j < ds.length; j++) { ds[j].col = TIERS[ds[j].tier].col; if (ds[j].portal) ds[j].portal.col = ds[j].col; }
+  map.picks = [];
+  var n = 3 + Math.floor(rnd() * 3) + (run.round >= 4 ? 1 : 0), cands = [], used = [], keys = [WEAPON_PICK];
+  for (var t = 0; t < 500; t++) {
+    var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
+    if (!walkable(x, y, 1.3) || !reachablePoint(map.reach, { x: x, y: y }, FIGHT_R)) continue;
+    var c = { x: x, y: y, rg: regionAt(x, y), s: rnd() * 2 };
+    if (dist2(c, map.spawns[0]) < 8 || dist2(c, map.spawns[1]) < 8) continue;
+    var clash = false, others = ds.concat(map.heals, map.portals);
+    for (var q = 0; q < others.length; q++) if (dist2(c, others[q]) < 5) { clash = true; break; }
+    if (!clash) cands.push(c);
+  }
+  for (var p = 0; p < n; p++) {
+    var best = null, bs = -1e9;
+    for (var ci = 0; ci < cands.length; ci++) {
+      var cc = cands[ci], ok = true;
+      for (var m = 0; m < map.picks.length; m++) if (dist2(cc, map.picks[m]) < 13) { ok = false; break; }
+      if (!ok) continue;
+      var sc = cc.s + (used.indexOf(cc.rg) < 0 ? 4 : 0);
+      if (p === 0) sc += clamp(30 - dist2(cc, map.spawns[0]), 0, 20) * 0.3; // one within reach of the start
+      if (sc > bs) { bs = sc; best = cc; }
+    }
+    if (!best) break;
+    var key = pickKey(keys, p === n - 1 && !keys.some(function (k2) { return RARE[k2] && k2 !== WEAPON_PICK; }) && rnd() < 0.5);
+    keys.push(key); used.push(best.rg);
+    map.picks.push({ x: best.x, y: best.y, key: key, a: rnd() * 6.28, lock: null });
+  }
+}
+function dropPick(x, y, key, by) {
+  var s = freeSpotNear(x, y, 0.6) || { x: x, y: y };
+  var pk = { x: s.x, y: s.y, key: key, a: Math.random() * 6.28, lock: by || null };
+  map.picks.push(pk);
+  if (map.picks.length > 14) map.picks.shift();
+  return pk;
+}
+function swapWeapon(f, key) {
+  var old = f.wpn.key;
+  f.axeA = f.axeT = wrap(f.face + 0.9); f.shieldMode = false; f.shAsideT = 0; f.hitCd = 0.2; f.chopOn = null;
+  makeWeapon(f, key);
+  if (f.ai) { f.ai.stroke = null; f.ai.chopStroke = null; f.ai.wGoal = null; }
+  return old;
+}
+function checkPicks(f) {
+  if (!alive(f)) return;
+  for (var i = 0; i < map.picks.length; i++) {
+    var pk = map.picks[i], d = dist2(f, pk);
+    if (pk.lock === f) { if (d > 2.6) pk.lock = null; continue; }
+    if (d > 1.4 || f.disc || f.pickCd > 0 || f.flyT > 0 || pk.key === f.wpn.key) continue;
+    if (!f.armR && !(WEAPONS[pk.key].twin && f.armL)) continue;
+    if (f.isAI && (f.ai.wGoal !== pk || f.testCtl)) continue;
+    map.picks.splice(i, 1);
+    var old = swapWeapon(f, pk.key);
+    dropPick(pk.x, pk.y, old, f);
+    f.pickCd = 0.6;
+    if (f.isAI) { stats.aiPickups++; f.ai.swapped = true; }
+    else { stats.pickups++; say(WEAPONS[pk.key].name + (WEAPONS[pk.key].hands === 2 && !f.armL ? ' (ONE ARM: WEAK)' : ''), 1.6); SND.pickup(); }
+    return;
+  }
+}
+function drawPips(id, r, col, s) {
+  for (var i = 0; i <= id; i++) { var a = -Math.PI / 2 + (i - id / 2) * 0.5; circle(Math.cos(a) * r, Math.sin(a) * r, s, col, '#111', 1 / cam.zoom); }
+}
+function drawPick(pk) {
+  var D = WEAPONS[pk.key], col = RARE[pk.key] ? '#ffb340' : '#e8e0c8', pulse = 0.7 + 0.3 * Math.sin(simTime * 3 + pk.x);
+  ctx.globalAlpha = 0.22 * pulse; circle(pk.x, pk.y, 1.6, col); ctx.globalAlpha = 1;
+  circle(pk.x, pk.y, 1.2, 'rgba(25,20,15,0.6)', col, 2 / cam.zoom);
+  var len = D.len - D.butt, sc = Math.min(1.3, 2.3 / len), mid = (D.len + D.butt) / 2 * sc;
+  var cx = Math.cos(pk.a), cy = Math.sin(pk.a);
+  if (D.twin) { drawShape(pk.key, pk.x - cx * mid - cy * 0.35, pk.y - cy * mid + cx * 0.35, pk.a, false, sc); drawShape(pk.key, pk.x - cx * mid + cy * 0.35, pk.y - cy * mid - cx * 0.35, pk.a, false, sc); }
+  else if (D.chain) { drawShape(pk.key, pk.x - cx, pk.y - cy, pk.a, false, 1); seg(pk.x - cx * 0.1, pk.y - cy * 0.1, pk.x + cx * 0.6, pk.y + cy * 0.6, '#9a9a92', 0.1); circle(pk.x + cx * 0.7, pk.y + cy * 0.7, 0.36, '#55585c', '#1a1a1a', 2 / cam.zoom); }
+  else drawShape(pk.key, pk.x - cx * mid, pk.y - cy * mid, pk.a, false, sc);
+  if (!pk.lock && dist2(pk, P) < 9) {
+    ctx.font = 'bold ' + (11 / cam.zoom).toFixed(3) + 'px sans-serif'; ctx.textAlign = 'center';
+    ctx.lineWidth = 3 / cam.zoom; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
+    ctx.strokeText(D.name, pk.x, pk.y - 1.6); ctx.fillStyle = col; ctx.fillText(D.name, pk.x, pk.y - 1.6);
+    ctx.textAlign = 'left';
+  }
+}
+function drawNewShape(key, D, steel, lw, hot) {
+  if (key === 'maul') {
+    seg(D.butt, 0, D.head, 0, '#5a3c22', 0.22);
+    ctx.strokeStyle = '#151515'; ctx.lineWidth = lw * 1.3; ctx.fillStyle = hot ? '#e8a050' : '#5c5f63';
+    ctx.fillRect(D.head - 0.36, -0.62, 0.72, 1.24); ctx.strokeRect(D.head - 0.36, -0.62, 0.72, 1.24);
+    ctx.fillStyle = hot ? '#ffe0a0' : '#9a9da0';
+    ctx.fillRect(D.head - 0.42, -0.7, 0.84, 0.2); ctx.fillRect(D.head - 0.42, 0.5, 0.84, 0.2);
+  } else if (key === 'daggers') {
+    seg(D.butt, 0, 0.2, 0, '#3a2a20', 0.14);
+    ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
+    ctx.beginPath(); ctx.moveTo(0.25, -0.1); ctx.lineTo(D.len + 0.05, 0); ctx.lineTo(0.25, 0.1); ctx.closePath(); ctx.fill(); ctx.stroke();
+    seg(0.22, -0.2, 0.22, 0.2, '#8a7040', 0.1);
+  } else {
+    seg(D.butt, 0, 1.15, 0, '#6b4a2b', 0.16);
+    ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
+    // crescent hook curling back toward the wielder
+    ctx.beginPath(); ctx.moveTo(1.0, 0.1);
+    ctx.bezierCurveTo(2.1, 0.3, 2.0, -1.1, 0.85, -0.95);
+    ctx.bezierCurveTo(1.6, -0.75, 1.6, -0.1, 1.0, -0.1); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = hot ? '#fff2c0' : '#f4f4ee'; ctx.lineWidth = 0.06;
+    ctx.beginPath(); ctx.moveTo(0.9, -0.92); ctx.bezierCurveTo(1.6, -0.75, 1.6, -0.1, 1.05, -0.1); ctx.stroke();
+  }
+}
+
+// fractional wounds for the new weapons
+function addWound(def, amt) {
+  if (def.tough > 0) amt *= 1 - 0.05 * def.tough;
+  def.wounds += amt;
+  var dmg = Math.floor(def.wounds + 1e-6);
+  if (dmg > 0) { def.wounds -= dmg; def.torso = Math.min(4, def.torso + dmg); if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); } }
+  return dmg;
+}
+function countHit(att, def, part, type, power, dmg) {
+  if (att.isAI) { stats.aiHits++; stats.aiDmg += dmg; if (def.isAI) { stats.ffaHits++; stats.ffaDmg += dmg; } } else { stats.pHits++; stats.pDmg += dmg; }
+  stats.lastHit = { part: part, type: type, power: power, dmg: dmg };
+}
+// ---------- maul ----------
+function launch(v, nx, ny, sp, unseat) {
+  if (v.disc) {
+    if (!unseat) { v.disc.vx += nx * sp * 0.5; v.disc.vy += ny * sp * 0.5; v.knockT = 0.45; return; }
+    dismount(v, true); stats.unseats++;
+    v.vx = v.vx * 0.4 + nx * sp; v.vy = v.vy * 0.4 + ny * sp; v.mountCd = 1.6;
+  } else { v.vx = v.vx * 0.3 + nx * sp; v.vy = v.vy * 0.3 + ny * sp; }
+  v.flyT = 0.35 + sp * 0.03; v.knockT = v.flyT + 0.1; v.stunT = Math.max(v.stunT, v.flyT);
+  if (v.ai) v.ai.stroke = null;
+  checkHazards(v);
+}
+function smashHit(att, def, power, nx, ny, wx, wy, bvx, bvy) {
+  var w = att.wpn, M = w.def.smash, vl = Math.hypot(bvx, bvy) || 1;
+  var kx = nx * 0.7 + bvx / vl * 0.3, ky = ny * 0.7 + bvy / vl * 0.3, kl = Math.hypot(kx, ky) || 1;
+  var k = clamp((power - 3) / 11, 0, 1);
+  att.hitCd = 0.45; def.flash = 0.18; def.hits += 0.5;
+  launch(def, kx / kl, ky / kl, 6 + (M.launch - 6) * k, power >= M.unseat);
+  def.wpn.recoil = 0.3;
+  var dmg = addWound(def, power > 6 ? 0.5 + 0.25 * k : 0); // bruises, never severs
+  if (dmg) splash(wx, wy, 4, false);
+  chipBurst(wx, wy, 6, '#e8dcc0', kx, ky, 6);
+  SND.smash(power);
+  stats.smashes++;
+  countHit(att, def, 'torso', 'smash', power, dmg);
+  w.w *= 0.25; w.recoil = 0.12;
+}
+function smashShield(att, def, imp, nx, ny, wx, wy, w0) {
+  var w = att.wpn, D = w.def, M = D.smash, pw = 14 * imp / D.full;
+  var bx = def.x - att.x, by = def.y - att.y, bl = Math.hypot(bx, by) || 1; bx /= bl; by /= bl;
+  w.blockCd = 0.5; w.peak = 0; att.hitCd = 0.3; stats.blocks++; noteHit(def, att);
+  if (pw >= M.breakAt) {
+    def.shieldBroken = true; def.shieldMode = false; stats.shieldsBroken++;
+    chipBurst(wx, wy, 16, '#8d7248', -bx, -by, 8); chipBurst(wx, wy, 6, '#a8a49a', -bx, -by, 7);
+    SND.crumble('wall'); SND.smash(pw);
+    if (att === P || def === P) say(def === P ? 'YOUR SHIELD SHATTERED' : 'SHIELD SHATTERED', 1.5);
+    launch(def, bx, by, 12, true); w.w = w0 * 0.3;
+  } else {
+    def.shAsideT = 0.9; def.shieldMode = false; SND.clang(); SND.smash(pw);
+    launch(def, bx, by, 7, pw >= M.unseat); w.w = -w0 * 0.3;
+  }
+  w.recoil = 0.15;
+}
+
+// ---------- daggers ----------
+// many small wounds; a clean stab to an already wounded foe's throat can finish it
+function stabHit(att, def, power, part, p, type, nx, ny, wx, wy) {
+  var w = att.wpn, D = w.def, dmg, am = att.isAI ? 0.6 : 1;
+  att.hitCd = D.cd; def.flash = 0.1; def.hits += 0.34;
+  var b = def.disc || def; b.vx += nx * 1.2; b.vy += ny * 1.2;
+  if (type === 'point' && part === 'head' && def.torso >= 2 && power > 9) { sever(def, 'head', p, wx, wy, att); dmg = 4; }
+  else {
+    dmg = addWound(def, am * (type === 'point' ? 0.25 + 0.17 * clamp((power - 6) / 6, 0, 1) : 0.18 + 0.15 * clamp((power - 4) / 8, 0, 1)));
+    splash(wx, wy, 4, false); SND.thud(5);
+  }
+  if (w.side < 0) stats.offHits++;
+  countHit(att, def, part, type, power, dmg);
+  w.w *= 0.3; if (type === 'point') { w.vx *= -0.3; w.vy *= -0.3; }
+}
+function withOff(f, fn, arg, arg2) {
+  var o = f.off, mw = f.wpn, mT = f.axeT, mE = f.extT, mC = f.hitCd, mR = f.armR, mS = f.axeSpeed;
+  f.wpn = o; f.axeT = o.T; f.extT = o.extT; f.hitCd = o.cd; f.armR = true; f.axeSpeed = o.power;
+  var r = fn(f, arg, arg2);
+  o.cd = f.hitCd;
+  f.wpn = mw; f.axeT = mT; f.extT = mE; f.hitCd = mC; f.armR = mR; f.axeSpeed = mS;
+  return r;
+}
+function offReset(f) {
+  var o = f.wpn; o.a = o.T = wrap(f.face - 0.6); o.w = 0; o.vx = o.vy = 0; o.ext = o.extT = o.def.rest; o.jabT = -1; o.recoil = 0;
+  handPose(f, o.a, o.ext, _hp); o.gx = _hp.x; o.gy = _hp.y;
+}
+// off hand trails the main aim and stabs on the off beat; takes over if the main arm is gone
+function driveOff(f, dt) {
+  var o = f.off, D = o.def, w = f.wpn;
+  o.cd = Math.max(0, o.cd - dt); o.ws = w.ws * 0.8; o.desync = w.desync;
+  if (!f.armR) { o.T = f.axeT; o.extT = f.extT; return; }
+  var active = f.aiming || (f.isAI && f.ai.stroke);
+  var rel = wrap(f.axeT - f.face);
+  // converge on a point just ahead so both blades meet the same foe
+  var px = Math.cos(f.axeT) * 2.6, py = Math.sin(f.axeT) * 2.6, S = shoulder(f, -1);
+  var conv = wrap(Math.atan2(py - S.y, px - S.x) - f.face);
+  o.T = wrap(f.face + (active ? clamp(conv, -1.9, 0.9) : -0.6));
+  var isOut = f.extT > 0.6;
+  o.gapT -= dt;
+  if (isOut && !o.wasOut) o.queued = true;
+  if (!active) o.queued = false;
+  if (o.jabT < 0 && active && Math.abs(rel) < 2.4 && o.gapT <= 0 && (o.queued || (isOut && o.gapT < -0.35))) { o.jabT = 0; o.queued = false; }
+  o.wasOut = isOut;
+  if (o.jabT >= 0) { o.jabT += dt; o.extT = o.jabT < 0.12 ? 0 : 1; if (o.jabT > 0.36) { o.jabT = -1; o.gapT = 0.06; } }
+  else o.extT = D.rest;
+}
+function aiThrust(f, toT, dt, st) {
+  var w = (!f.armR && f.off) ? f.off : f.wpn, D = w.def, S = shoulder(f, w.side || 1);
+  var aim = Math.atan2(Math.sin(toT) * 2.6 - S.y * 0.8, Math.cos(toT) * 2.6 - S.x * 0.8);
+  if (D.hook) {
+    if (st.ph === 'wind') { f.axeT = aim; f.extT = 1; if ((w.ext > 0.9 && st.t > 0.35 && w.hookCd <= 0) || st.t > 1.6) { st.ph = 'swing'; st.t = 0; if (f.isAI && !st.chop) stats.aiSwings++; } return false; }
+    f.axeT = aim + st.side * 0.15; f.extT = 0; return st.t > 0.35;
+  }
+  if (st.ph === 'wind') { if (w.side > 0) aim = toT; f.axeT = aim; f.extT = 0; if (st.t > 0.16) { st.ph = 'swing'; st.t = 0; st.n = (st.n || 0) + 1; if (f.isAI && !st.chop && st.n === 1) stats.aiSwings++; } return false; }
+  f.axeT = w.side > 0 ? toT : aim; f.extT = 1;
+  if (st.t > 0.22) { if (st.n >= (f.isAI ? 1 : 2)) return true; st.ph = 'wind'; st.t = 0; }
+  return false;
+}
+
+// ---------- sickle ----------
+function trackPull(f, dt) {
+  var w = f.wpn;
+  w.hookCd = Math.max(0, w.hookCd - dt); w.pullT = Math.max(0, w.pullT - dt); w.snagT = Math.max(0, w.snagT - dt);
+  if (f.extT > w.extHi) w.extHi = f.extT;
+  if (w.extHi > 0.6 && f.extT < w.extHi - 0.3) { w.pullT = 0.3; w.extHi = f.extT; }
+  if (f.extT < 0.3) w.extHi = f.extT;
+}
+function yank(att, def, part) {
+  var w = att.wpn, H = w.def.hook;
+  var dx = att.x - def.x, dy = att.y - def.y, d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+  var rode = !!def.disc;
+  if (rode) { dismount(def, true); def.vx *= 0.2; def.vy *= 0.2; def.mountCd = 1.6; stats.unseats++; }
+  var sp = clamp(H.yank * 0.5 + Math.max(0, d - 1.8) * 3, 5, H.yank + 3);
+  def.vx = dx * sp; def.vy = dy * sp;
+  def.knockT = 0.35; def.stunT = 0.45; def.flash = 0.12; def.wpn.recoil = 0.3;
+  def.face = wrap(def.face + (wrap(def.face - Math.atan2(dy, dx)) >= 0 ? 0.7 : -0.7)); // twisted off balance
+  if (def.ai) { def.ai.stroke = null; def.ai.guardT = 0; }
+  w.hookCd = 1.3; w.snag = null; w.pullT = 0;
+  stats.yanks++; stats.lastYank = { part: part, rider: rode, sp: sp };
+  noteHit(def, att);
+  checkHazards(def);
+}
+function hookCheck(att, def) {
+  var w = att.wpn, H = w.def.hook;
+  if (w.hookCd > 0 || att.shieldMode) return false;
+  var ux = Math.cos(w.a), uy = Math.sin(w.a);
+  var ax = w.gx + ux * H.s0, ay = w.gy + uy * H.s0, bx = w.gx + ux * H.s1, by = w.gy + uy * H.s1;
+  var inward = -(w.vx * ux + w.vy * uy);
+  var pulling = w.pullT > 0 && inward > -0.5;
+  var sh = hasShield(def) ? shieldPos(def) : null;
+  var onShield = sh && segClosest(sh.x - att.x, sh.y - att.y, ax, ay, bx, by).d < sh.r + H.r * 0.7;
+  var bp = bodyParts(def), part = null;
+  var order = ['armL', 'armR', 'torso'];
+  for (var i = 0; i < 3; i++) { var p = bp[order[i]]; if (order[i] !== 'torso' && !def[order[i]]) continue; if (segClosest(p.x - att.x, p.y - att.y, ax, ay, bx, by).d < p.r + H.r * 0.6) { part = order[i]; break; } }
+  if (onShield || part) { w.snag = def; w.snagT = 0.3; w.snagPart = onShield ? 'shield' : part; }
+  if (!pulling || w.snag !== def || w.snagT <= 0) return false;
+  if (dist2(att, def) > weaponReach(att) + (w.snagPart === 'shield' ? 2.0 : 1.6)) return false;
+  var what = w.snagPart;
+  if (what === 'shield' && sh) {
+    def.shAsideT = 1.3; def.shieldMode = false; stats.shieldRips++;
+    chipBurst(sh.x, sh.y, 6, '#ffd890', ux, uy, 5); SND.clang();
+    yank(att, def, 'shield'); att.hitCd = 0.25;
+    return true;
+  }
+  if (what === 'shield') what = 'torso';
+  // the inner curve bites as it drags
+  var power = Math.max(7, Math.min(12, 14 * Math.max(inward, 2.6) * w.def.zones[0].mult / w.def.full));
+  if (def.tough > 0) power *= 1 - 0.05 * def.tough;
+  var dmg = 2;
+  def.hits++;
+  if (what !== 'torso' && def[what] && def.torso >= 2) sever(def, what, bp[what], def.x, def.y, att);
+  else { SND.thud(power); splash(bp[what].x, bp[what].y, 7, false); dmg = addWound(def, 0.7); }
+  yank(att, def, what); att.hitCd = 0.3;
+  countHit(att, def, what, 'hook', power, dmg);
+  return true;
+}
+
+// ---------- survival ----------
+var SUITS = [['#4d5560', '#6c7684', '#8fa3b8'], ['#5a3a5e', '#7d5682', '#c08ac8'], ['#2f5a55', '#4a8078', '#6fc8b8'], ['#5e5a2a', '#857f45', '#d0c860'], ['#3a4470', '#56629a', '#8098f0'], ['#6a3a3a', '#905656', '#e08080']];
+function enemyWeapon(i) {
+  var r = run.round;
+  if (r <= 1) return 'axe';
+  var pool = ['sword', 'daggers'];
+  if (r >= 3) pool.push('sickle', 'flail');
+  if (r >= 4) pool.push('zweihander', 'maul');
+  if (r >= 5) pool.push('lance');
+  var chance = Math.min(0.85, 0.35 + 0.12 * (r - 2));
+  if (i === 1 && r === 2) chance = 1;
+  var k = rnd() < chance ? pool[Math.floor(rnd() * pool.length)] : 'axe';
+  if (i > 0 && k !== 'axe' && foes.some(function (q) { return q.wpn.key === k; })) k = pool[Math.floor(rnd() * pool.length)];
+  return k;
+}
+function spawnEnemies(s0) {
+  var n = Math.min(MAX_FOES, run.round), tough = clamp(run.round - MAX_FOES, 0, 6);
+  foes = [A];
+  var taken = [s0, A];
+  for (var i = 1; i < n; i++) {
+    var best = null, bs = -1;
+    for (var t = 0; t < 160; t++) {
+      var c = { x: rr(-map.bx, map.bx), y: rr(-map.by, map.by) };
+      var rg = regionAt(c.x, c.y);
+      if (rg === RT.cavern || rg === RT.castle || !walkable(c.x, c.y, 1.5) || !reachablePoint(map.reach, c, 1.05)) continue;
+      var dp = dist2(c, s0); if (dp < 22 && t < 120) continue;
+      var md = dp * 0.8;
+      for (var j = 1; j < taken.length; j++) md = Math.min(md, dist2(c, taken[j]));
+      var sc = Math.min(md, 40) + rnd() * 6;
+      if (sc > bs) { bs = sc; best = c; }
+    }
+    if (!best) best = freeSpotNear(A.x + i * 2, A.y, 1) || { x: A.x, y: A.y };
+    var e = makeFighter(best, Math.atan2(-best.y, -best.x), true, enemyWeapon(i));
+    foes.push(e); taken.push(e);
+  }
+  for (var k = 0; k < foes.length; k++) {
+    var f = foes[k]; f.suit = SUITS[k][0]; f.sleeve = SUITS[k][1]; f.arrow = SUITS[k][2]; f.tough = tough;
+    f.ai.tgt = foes.length > 1 ? null : P; f.ai.tgtT = 0; f.ai.hunter = k === 0; f.ai.wT = rr(1, 3); f.ai.wGoal = null; f.ai.whim = rr(0, 8);
+  }
+  all = [P].concat(foes);
+  for (var m = 0; m < foes.length; m++) { chooseTarget(foes[m]); if (!foes[m].ai.tgt) foes[m].ai.tgt = P; }
+  chooseFocus();
+}
+function noteHit(v, att) { v.lastBy = att; v.lastByT = simTime; if (v.ai && v.ai.tgt !== att) v.ai.tgtT = 0; }
+function chooseTarget(f) {
+  var ai = f.ai;
+  if (foes.length === 1) { ai.tgt = P; return P; }
+  ai.tgtT = rr(0.8, 1.4);
+  var best = null, bs = 1e9;
+  for (var i = 0; i < all.length; i++) {
+    var o = all[i]; if (o === f || !alive(o)) continue;
+    var s = dist2(f, o);
+    if (o === ai.tgt) s -= 5;
+    if (o === f.lastBy && simTime - f.lastByT < 8) s -= ai.hunter ? 100 : 14;
+    if (o === P) s += ai.hunter ? -100 : ai.whim - 2;
+    else if (ai.hunter && s < 5) s -= 100;
+    for (var j = 0; j < foes.length; j++) if (foes[j] !== f && alive(foes[j]) && foes[j].ai.tgt === o) s += o === P ? 12 : 8;
+    if (!armed(o) && o !== P) s += 8;
+    if (s < bs) { bs = s; best = o; }
+  }
+  if (best && best !== ai.tgt) { ai.tgt = best; ai.stroke = null; }
+  return ai.tgt;
+}
+function chooseFocus() {
+  if (foes.length === 1 || round.over) return;
+  var best = null, bs = 1e9;
+  for (var i = 0; i < foes.length; i++) {
+    var f = foes[i]; if (!alive(f)) continue;
+    var s = dist2(f, P) - (f.ai.tgt === P ? 3 : 0) - (f === A ? 3 : 0);
+    if (s < bs) { bs = s; best = f; }
+  }
+  if (best) A = best;
+}
+function aiEscape(f) {
+  if (f.disc) { f.disc.rider = null; f.disc = null; }
+  f.alive = false; f.dead = true;
+  if (foesLeft() > 0) say('AN ENEMY ESCAPED', 2);
+}
+function aiSeekWeapon(f, o, dt) {
+  var ai = f.ai;
+  if (ai.wGoal) {
+    ai.wGoalT -= dt;
+    if (map.picks.indexOf(ai.wGoal) < 0 || ai.wGoalT <= 0 || f.disc || !f.armR || ai.flee || dist2(f, o) < 6) { ai.wGoal = null; ai.wT = 8; }
+    return;
+  }
+  ai.wT -= dt;
+  if (ai.wT > 0) return;
+  ai.wT = 3;
+  if (ai.swapped || f.disc || !f.armR || ai.flee || ai.discGoal || dist2(f, o) < 12) return;
+  if (Math.random() > (f.wpn.key === 'axe' ? 0.35 : 0.1)) return;
+  for (var i = 0; i < map.picks.length; i++) {
+    var pk = map.picks[i];
+    if (pk.key !== f.wpn.key && pk.key !== 'axe' && dist2(f, pk) < 16 && (f.armL || WEAPONS[pk.key].hands === 1)) { ai.wGoal = pk; ai.wGoalT = 8; return; }
+  }
+}
+var pairs = [];
+function combatLoop(n, h) {
+  pairs.length = 0;
+  var i, j, f;
+  for (i = 0; i < all.length; i++) {
+    f = all[i]; f.busy = f === P || f === A;
+    if (!alive(f)) continue;
+    for (j = i + 1; j < all.length; j++) {
+      var g = all[j]; if (!alive(g)) continue;
+      var lim = Math.max(weaponReach(f), weaponReach(g)) + 3.5, dx = g.x - f.x, dy = g.y - f.y;
+      if (dx * dx + dy * dy < lim * lim) { pairs.push(f, g); f.busy = g.busy = true; }
+    }
+  }
+  // idle, isolated enemies step their arms once per tick
+  for (i = 0; i < all.length; i++) { f = all[i]; if (!f.busy && alive(f) && !f.ai.chop) stepFighterArms(f, Math.min(h * n, 0.009)); else if (!f.busy) f.busy = true; }
+  for (var s = 0; s < n; s++) {
+    for (i = 0; i < all.length; i++) { f = all[i]; if (f.busy && alive(f)) stepFighterArms(f, h); }
+    for (i = 0; i < all.length; i++) if (all[i].busy) chopCheck(all[i]);
+    for (i = 0; i < pairs.length; i += 2) { strike(pairs[i], pairs[i + 1]); strike(pairs[i + 1], pairs[i]); }
+  }
+  for (i = 0; i < all.length; i++) finishArms(all[i]);
+}
+function strike(a, b) { hitTarget(a, b); if (a.off && a.armL && alive(a)) withOff(a, hitTarget, b); }
+function stepFighterArms(f, h) {
+  if (f.off) { if (f.armL) withOff(f, stepWeapon, h); } else stepShield(f, h);
+  if (f.armR) stepWeapon(f, h);
+  poseArms(f);
+}
+function why(f) { if (!f.falling) return ''; return f.fallWhy === 'pit' ? ' (pit)' : f.fallWhy === 'lava' ? ' (lava)' : f.fallWhy === 'water' ? ' (drowned)' : ' (fell off)'; }
+function updateWorld(dt) {
+  var i, j, f, g;
+  playerCommands();
+  if (pendingBash > 0) { pendingBash -= dt; if (pendingBash <= 0) { pendingBash = 0; P.bashReq = true; } }
+  pathBudget = 1;
+  for (i = 0; i < foes.length; i++) {
+    f = foes[i];
+    if (!f.alive && foes.length > 1) continue;
+    f.ai.tgtT -= dt;
+    if (f.ai.tgtT <= 0 || !alive(f.ai.tgt)) chooseTarget(f);
+    if (!f.testCtl) aiSeekWeapon(f, f.ai.tgt, dt);
+    aiThink(f, f.ai.tgt, dt);
+  }
+  for (i = 0; i < all.length; i++) stepFighter(all[i], dt);
+  stepCombat(dt);
+  for (i = 0; i < all.length; i++) {
+    f = all[i];
+    if (f.bashT > 0) { bashChop(f); for (j = 0; j < all.length; j++) if (j !== i) bashTarget(f, all[j]); }
+  }
+  stepDiscs(dt);
+  for (i = 0; i < all.length; i++) {
+    f = all[i];
+    checkPortalAndHeal(f); checkPicks(f); bleed(f, dt);
+    if (!f.alive && f.disc) { f.disc.rider = null; f.disc = null; }
+  }
+  for (i = 0; i < all.length; i++) {
+    f = all[i]; if (!alive(f)) continue;
+    for (j = i + 1; j < all.length; j++) {
+      g = all[j]; if (!alive(g)) continue;
+      var dd = dist2(f, g), minD = 1.75;
+      if (dd < minD && dd > 0.001) {
+        var px = (f.x - g.x) / dd, py = (f.y - g.y) / dd, push = (minD - dd) / 2;
+        f.x += px * push; f.y += py * push; g.x -= px * push; g.y -= py * push;
+      }
+    }
+  }
+  if (foes.length > 1) for (i = 0; i < foes.length; i++) {
+    f = foes[i];
+    if (!alive(f) && !f.counted) {
+      f.counted = true;
+      if (f.lastBy && f.lastBy.ai && simTime - f.lastByT < 6) f.lastBy.ai.hunter = f.lastBy.ai.hunter || f.ai.hunter;
+      if (f.ai.hunter) { var nh = foes.filter(alive)[0]; if (nh) nh.ai.hunter = true; }
+      if (!f.escaped && f.armR && map.picks.length < 12 && !f.falling && f.wpn.key !== 'axe') dropPick(f.x, f.y, f.wpn.key, null);
+      if (!f.escaped && foesLeft() > 0) say((f.lastBy && f.lastBy.isAI && simTime - f.lastByT < 6 ? 'ENEMY KILLED ENEMY' : 'ENEMY DOWN') + ' - ' + foesLeft() + ' LEFT', 1.8);
+    }
+  }
+  chooseFocus();
+  var pDead = !alive(P), aDead = foesLeft() === 0;
+  if (pDead && aDead) endRound(null, 'DRAW');
+  else if (aDead) endRound('p', A.escaped ? 'ENEMY FLED - CLEAR' : 'YOU WIN' + why(A));
+  else if (pDead) endRound('a', 'YOU DIED' + why(P));
+}
+function drawBanner() {
+  if (simTime > 2.8) return;
+  var n = foes.length;
+  ctx.save();
+  ctx.globalAlpha = clamp((2.8 - simTime) / 0.7, 0, 1);
+  ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineWidth = 5;
+  var y = H * 0.32;
+  ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.1) + 'px sans-serif';
+  ctx.strokeText('ROUND ' + run.round, W / 2, y); ctx.fillStyle = '#f4e8c8'; ctx.fillText('ROUND ' + run.round, W / 2, y);
+  ctx.font = 'bold 16px sans-serif'; ctx.lineWidth = 4;
+  var t = n + (n === 1 ? ' enemy' : ' enemies, every one for themselves') + (run.round > MAX_FOES ? ' (tougher)' : '');
+  ctx.strokeText(t, W / 2, y + 28, W - 20); ctx.fillText(t, W / 2, y + 28, W - 20);
+  var u = UNLOCK_TXT[run.round];
+  if (u) { ctx.font = '14px sans-serif'; ctx.fillStyle = '#e0c890'; ctx.strokeText(u, W / 2, y + 50); ctx.fillText(u, W / 2, y + 50); }
+  ctx.restore();
+}
+
+// ---------- camera helpers ----------
+// 0 at axe reach or shorter, 1 at lance reach
+function reachT(f) {
+  var D = f.wpn.def, r = weaponReach(f) + (D.hands === 2 ? 0.45 : 0) - (D.chain ? 0.3 : 0);
+  return clamp((r - 2.75) / (5.3 - 2.75), 0, 1);
+}
+function camScale() {
+  if (!P) return 1;
+  var t = reachT(P);
+  if (!P.disc) return 1 - 0.2 * t;
+  return (1 - 0.32 * t) * (1 - 0.12 * (TIERS[P.disc.tier || 0].speed - 1));
+}
+function groupGoal(g, zMin) {
+  var x0 = Math.min(P.x, A.x), x1 = Math.max(P.x, A.x), y0 = Math.min(P.y, A.y), y1 = Math.max(P.y, A.y), n = 0;
+  for (var i = 0; i < foes.length && n < 3; i++) {
+    var f = foes[i]; if (f === A || !alive(f) || dist2(f, P) > 16) continue;
+    var a0 = Math.min(x0, f.x), a1 = Math.max(x1, f.x), b0 = Math.min(y0, f.y), b1 = Math.max(y1, f.y);
+    if (Math.min(W * CAM_BODY / Math.max(a1 - a0, 0.01), H * CAM_BODY / Math.max(b1 - b0, 0.01)) < zMin) continue;
+    x0 = a0; x1 = a1; y0 = b0; y1 = b1; n++;
+  }
+  if (!n) return g;
+  var z = Math.max(zMin, Math.min(g.z, W * CAM_BODY / Math.max(x1 - x0, 0.01), H * CAM_BODY / Math.max(y1 - y0, 0.01)));
+  return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, z: z };
+}
+// standoff close-up
+function duelZoom() { return S0 * 2.1 * (1 - 0.25 * reachT(P)); }
+function updateDuel(dt) {
+  var d = dist2(P, A), reach = Math.max(weaponReach(P), weaponReach(A));
+  var ok = !round.over && alive(P) && alive(A) && !P.disc && !A.disc && !(A.flyT > 0) && !(P.flyT > 0);
+  for (var i = 0; ok && i < foes.length; i++) if (foes[i] !== A && alive(foes[i]) && dist2(foes[i], P) < 16) ok = false;
+  // smoothed relative speed; brief knockback from traded blows is forgiven
+  // the player's own footwork counts fully; the foe's circling and short retreats count for less
+  var rv = (P.knockT > 0 || P.stunT > 0 || P.bashT > 0) ? 0 : Math.hypot(P.vx, P.vy);
+  if (!(A.knockT > 0 || A.stunT > 0)) rv = Math.max(rv, 0.55 * Math.hypot(P.vx - A.vx, P.vy - A.vy));
+  cam.duelV += (rv - cam.duelV) * (1 - Math.exp(-dt / 0.3));
+  if (cam.duelOn) { if (!ok || d > reach + 5.5 || cam.duelV > 4.6 || cam.duelFoe !== A) { cam.duelOn = false; cam.duelT = 0; } }
+  else {
+    if (ok && d < reach + 3 && cam.duelV < 3.6) cam.duelT += dt; else cam.duelT = Math.max(0, cam.duelT - dt * 1.5);
+    if (cam.duelT > 1.5) { cam.duelOn = true; cam.duelFoe = A; }
+  }
+  cam.duel = cam.duelOn ? Math.min(1, cam.duel + dt / 6) : Math.max(0, cam.duel - dt / 0.7);
+}
+
+// ---------- blood trails: fixed ring buffer, drawn in four batched layers ----------
+var BLOOD_CAP = 800, BLOOD_LIFE = 120;
+var blood = { cap: BLOOD_CAP, n: 0, head: 0, x: new Float32Array(BLOOD_CAP), y: new Float32Array(BLOOD_CAP), r: new Float32Array(BLOOD_CAP), t: new Float32Array(BLOOD_CAP) };
+function clearBlood() { blood.n = 0; blood.head = 0; }
+function addDrip(x, y, r) {
+  var i = blood.head; blood.x[i] = x; blood.y[i] = y; blood.r[i] = r; blood.t[i] = simTime;
+  blood.head = (i + 1) % BLOOD_CAP; if (blood.n < BLOOD_CAP) blood.n++;
+}
+function bleed(f, dt) {
+  if (!alive(f)) return;
+  var sev = f.torso + (f.armR ? 0 : 1.5) + (f.armL ? 0 : 1.5);
+  if (sev <= 0) return;
+  f.dripT -= dt;
+  if (f.dripT > 0) return;
+  var moving = Math.hypot(f.vx, f.vy) > 0.8;
+  f.dripT = (moving ? Math.max(0.07, 0.32 / (0.6 + sev * 0.6)) : 1.2 / (0.5 + sev * 0.5)) * (0.7 + Math.random() * 0.6);
+  var x = f.x + (Math.random() - 0.5) * 0.8, y = f.y + (Math.random() - 0.5) * 0.8;
+  if (coastSD(x, y) < 0 || inPit(x, y, 0) || inLava(x, y, 0)) return;
+  var r = 0.13 + Math.min(sev, 5) * 0.05 + Math.random() * 0.08;
+  addDrip(x, y, r);
+  if (sev >= 2.5 && moving) addDrip(x + (Math.random() - 0.5) * 1.2, y + (Math.random() - 0.5) * 1.2, r * 0.55);
+}
+function drawBlood() {
+  if (!blood.n) return;
+  var hw = W / 2 / cam.zoom + 1, hh = H / 2 / cam.zoom + 1;
+  ctx.fillStyle = '#8e1414';
+  for (var b = 0; b < 4; b++) {
+    var any = false; ctx.beginPath();
+    for (var i = 0; i < blood.n; i++) {
+      var age = simTime - blood.t[i];
+      if (age >= BLOOD_LIFE || Math.min(3, Math.floor(age / BLOOD_LIFE * 4)) !== b) continue;
+      var x = blood.x[i], y = blood.y[i];
+      if (Math.abs(x - cam.x) > hw || Math.abs(y - cam.y) > hh) continue;
+      var r = blood.r[i]; ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, 6.2832); any = true;
+    }
+    if (any) { ctx.globalAlpha = 0.85 - b * 0.2; ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
 }
 
 // ---------- loop ----------
@@ -3796,6 +4559,9 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v51: { run: run, foes: function () { return foes; }, all: function () { return all; }, setRound: function (r, s) { run.round = r; startRound(s === undefined ? randomSeed() : s); },
+    next: nextRound, kill: kill, mount: mountDisc, blood: blood, drip: addDrip, bleed: bleed, hasShield: hasShield, diff: islandDiff, tiers: TIERS,
+    camGoal: camGoal, snap: snapCam, equip: swapWeapon, drop: dropPick, inPit: inPit, locked: sfxLocked, place: function (f, x, y) { if (f.disc) { f.disc.rider = null; f.disc = null; } f.x = x; f.y = y; f.vx = f.vy = 0; resetWeapon(f); } },
   state: function () {
     return { P: P, A: A, cam: cam, map: map, score: score, round: round, stats: stats, W: W, H: H, S0: S0, shieldBtn: shieldBtn, discBtn: discBtn, simTime: simTime, radarRect: radarRect };
   },
