@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.3</title>
+<title>Bile v5.3.1</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.3 -->
+<!-- Bile v5.3.1 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -45,7 +45,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.3 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.3.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1992,12 +1992,16 @@ var WEAPONS = {
     name: 'AXE', hands: 1, shield: true, mass: 2.2, com: 1.35, I: 4.6, len: 1.9, butt: -0.3, head: 1.7,
     torque: 230, brake: 1.25, force: 420, wmax: 11, kp: 9, kv: 16,
     orbit: 0.85, extMin: 0.72, rest: 1, full: 26, chop: 1.0, cleave: 0.55, push: 1,
-    // v5.3: both crescent edges cut (the zone spans the full width of the two blades); the top spike thrusts
+    // v5.3.1: labrys; only the two convex outer edges cut, the haft and round top knob only push
     zones: [
-      { type: 'edge', s0: 0.72, s1: 2.36, l: 0.95, r: 0.3, mult: 1.0 },
-      { type: 'edge', s0: 0.72, s1: 2.36, l: -0.95, r: 0.3, mult: 1.0 },
-      { type: 'point', s0: 2.04, s1: 2.38, r: 0.16, mult: 1.3 },
-      { type: 'blunt', s0: 0.1, s1: 1.25, r: 0.12, mult: 0.15 }
+      { type: 'edge', s0: 1.38, s1: 1.86, l: 1.07, r: 0.30, mult: 1.0 },
+      { type: 'edge', s0: 1.38, s1: 1.86, l: -1.07, r: 0.30, mult: 1.0 },
+      { type: 'edge', s0: 0.88, s1: 1.38, l0: 0.84, l1: 1.04, r: 0.24, mult: 1.0 },
+      { type: 'edge', s0: 1.86, s1: 2.36, l0: 1.04, l1: 0.84, r: 0.24, mult: 1.0 },
+      { type: 'edge', s0: 0.88, s1: 1.38, l0: -0.84, l1: -1.04, r: 0.24, mult: 1.0 },
+      { type: 'edge', s0: 1.86, s1: 2.36, l0: -1.04, l1: -0.84, r: 0.24, mult: 1.0 },
+      { type: 'blunt', s0: -0.3, s1: 1.80, r: 0.12, mult: 0.15 },
+      { type: 'blunt', s0: 2.00, s1: 2.04, r: 0.12, mult: 0.08 }
     ]
   },
   sword: {
@@ -2499,10 +2503,16 @@ function hitTarget(att, def) {
       if (D === WEAPONS.axe && z.type === 'edge') {
         var axeS = (px - w.gx) * ux + (py - w.gy) * uy;
         var axeL = Math.abs(-(px - w.gx) * uy + (py - w.gy) * ux);
-        if (axeS < 0.5 || (axeS < 1.3 && axeL < 0.7)) continue;
+        if (axeS < 0.5 || axeL < 0.38 || (axeS < 1.3 && axeL < 0.7)) continue;
       }
       var zl = z.l || 0, zox = -uy * zl, zoy = ux * zl; // v5.3: optional sideways offset (axe blades sit beside the haft)
-      var c = segClosest(px, py, w.gx + ux * z.s0 + zox, w.gy + uy * z.s0 + zoy, w.gx + ux * z.s1 + zox, w.gy + uy * z.s1 + zoy);
+      var c;
+      if (z.l0 !== undefined) { // v5.3.1: segments following the curved outer cutting edges
+        c = segClosest(px, py, w.gx + ux * z.s0 - uy * z.l0, w.gy + uy * z.s0 + ux * z.l0,
+                              w.gx + ux * z.s1 - uy * z.l1, w.gy + uy * z.s1 + ux * z.l1);
+      } else {
+        c = segClosest(px, py, w.gx + ux * z.s0 + zox, w.gy + uy * z.s0 + zoy, w.gx + ux * z.s1 + zox, w.gy + uy * z.s1 + zoy);
+      }
       if (c.d >= z.r + p.r) continue;
       wVel(att, c.x, c.y, _v);
       var rvx = _v.x - def.vx * 0.3, rvy = _v.y - def.vy * 0.3;
@@ -3472,32 +3482,56 @@ function drawShape(key, x, y, a, hot, sc) {
   ctx.save(); ctx.translate(x, y); ctx.rotate(a); if (sc !== 1) ctx.scale(sc, sc);
 ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
   if (w.key === 'axe') {
-    // v5.3: double-sided bearded battle axe (Molly Hatchet style): two crescent blades with hooked beard/horn points, top spike
-    seg(D.butt, 0, 2.02, 0, '#6b4a2b', 0.15);
-    seg(D.butt, 0, D.butt + 0.22, 0, '#7a1f1a', 0.17); // wrapped butt
-    ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.2; ctx.lineJoin = 'miter'; ctx.miterLimit = 4;
-    ctx.fillStyle = steel;
+    // v5.3.1: classic symmetrical labrys: concave top and bottom curves, convex outer edges, round top knob
+    ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
+    ctx.fillStyle = '#6b4a2b'; ctx.strokeStyle = '#2a2018'; ctx.lineWidth = lw;
+    ctx.beginPath(); ctx.rect(D.butt, -0.065, 2.0 - D.butt, 0.13); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#7a1f1a';
+    ctx.beginPath(); ctx.rect(D.butt, -0.095, 0.52, 0.19); ctx.fill();
+    ctx.strokeStyle = '#2a1a12'; ctx.stroke();
+    ctx.beginPath();
+    for (var gw = 0; gw < 3; gw++) { var gwx = D.butt + 0.13 + gw * 0.13; ctx.moveTo(gwx, -0.09); ctx.lineTo(gwx, 0.09); }
+    ctx.stroke();
+    circle(D.butt, 0, 0.11, '#3a3a38', '#1e1e1c', lw);
+
+    // One lobe, mirrored across both axes. Coordinates: [along the haft, sideways] around the head centre (1.62, 0).
+    var AC = 1.62;
     for (var sd = -1; sd <= 1; sd += 2) {
-      ctx.beginPath();
-      ctx.moveTo(1.34, sd * 0.07);
-      ctx.quadraticCurveTo(1.12, sd * 0.5, 0.66, sd * 1.2);           // back sweep down into the beard point
-      ctx.quadraticCurveTo(0.98, sd * 0.98, 1.2, sd * 0.9);           // beard hook (inner notch)
-      ctx.bezierCurveTo(1.5, sd * 1.16, 1.98, sd * 1.08, 2.44, sd * 0.74); // crescent cutting edge up to the top horn
-      ctx.quadraticCurveTo(2.1, sd * 0.5, 1.96, sd * 0.07);           // horn back to the haft
-      ctx.closePath(); ctx.fill(); ctx.stroke();
-      // bright sharpened edge along the crescent
-      ctx.strokeStyle = hot ? '#fff2c0' : '#f6f6f0'; ctx.lineWidth = 0.06;
-      ctx.beginPath(); ctx.moveTo(0.72, sd * 1.15);
-      ctx.quadraticCurveTo(1.0, sd * 0.96, 1.2, sd * 0.88);
-      ctx.bezierCurveTo(1.5, sd * 1.12, 1.96, sd * 1.04, 2.38, sd * 0.73);
-      ctx.stroke();
-      ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.2;
+      ctx.beginPath(); ctx.moveTo(AC - 0.22, 0);
+      ctx.bezierCurveTo(AC - 0.22, sd * 0.43, AC - 0.35, sd * 0.62, AC - 0.80, sd * 0.82);
+      ctx.bezierCurveTo(AC - 0.53, sd * 1.025, AC - 0.28, sd * 1.08, AC, sd * 1.08);
+      ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.53, sd * 1.025, AC + 0.80, sd * 0.82);
+      ctx.bezierCurveTo(AC + 0.35, sd * 0.62, AC + 0.22, sd * 0.43, AC + 0.22, 0);
+      ctx.closePath();
+      var ag = ctx.createLinearGradient(0, 0, 0, sd * 1.08);
+      ag.addColorStop(0, hot ? '#d9a64e' : '#858984');
+      ag.addColorStop(0.65, steel);
+      ag.addColorStop(1, hot ? '#ffe5a3' : '#c9cbc4');
+      ctx.fillStyle = ag; ctx.fill();
+
+      // sharpened band following the whole convex cutting edge
+      ctx.beginPath(); ctx.moveTo(AC - 0.80, sd * 0.82);
+      ctx.bezierCurveTo(AC - 0.53, sd * 1.025, AC - 0.28, sd * 1.08, AC, sd * 1.08);
+      ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.53, sd * 1.025, AC + 0.80, sd * 0.82);
+      ctx.bezierCurveTo(AC + 0.40, sd * 0.86, AC + 0.24, sd * 0.91, AC, sd * 0.91);
+      ctx.bezierCurveTo(AC - 0.24, sd * 0.91, AC - 0.40, sd * 0.86, AC - 0.80, sd * 0.82);
+      ctx.closePath();
+      ctx.fillStyle = hot ? '#fff2c0' : '#f6f6f0'; ctx.fill();
+
+      ctx.beginPath(); ctx.moveTo(AC - 0.22, 0);
+      ctx.bezierCurveTo(AC - 0.22, sd * 0.43, AC - 0.35, sd * 0.62, AC - 0.80, sd * 0.82);
+      ctx.bezierCurveTo(AC - 0.53, sd * 1.025, AC - 0.28, sd * 1.08, AC, sd * 1.08);
+      ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.53, sd * 1.025, AC + 0.80, sd * 0.82);
+      ctx.bezierCurveTo(AC + 0.35, sd * 0.62, AC + 0.22, sd * 0.43, AC + 0.22, 0);
+      ctx.closePath();
+      ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.2; ctx.lineJoin = 'miter'; ctx.miterLimit = 4; ctx.stroke();
     }
-    // dark socket band where the blades meet the haft
-    ctx.fillStyle = '#3a3a38'; ctx.fillRect(1.5, -0.1, 0.36, 0.2);
-    // top spike
-    ctx.fillStyle = steel;
-    ctx.beginPath(); ctx.moveTo(1.98, -0.1); ctx.lineTo(2.36, 0); ctx.lineTo(1.98, 0.1); ctx.closePath(); ctx.fill(); ctx.stroke();
+    // small centre socket and round knob on top
+    ctx.fillStyle = '#454643'; ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw;
+    ctx.beginPath(); ctx.rect(AC - 0.24, -0.085, 0.48, 0.17); ctx.fill(); ctx.stroke();
+    circle(AC, 0, 0.045, '#c9cbc4');
+    circle(2.02, 0, 0.125, '#777a74', '#1e1e1c', lw * 1.2);
+    circle(2.05, 0, 0.055, steel);
   } else if (w.key === 'maul' || w.key === 'daggers' || w.key === 'sickle') {
     drawNewShape(key, D, steel, lw, hot);
   } else if (w.key === 'sword' || w.key === 'zweihander') {
@@ -3973,7 +4007,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.3';
+    var vt = 'Bile v5.3.1';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
