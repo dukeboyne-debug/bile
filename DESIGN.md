@@ -55,6 +55,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Weapons and heal kits can only be picked up on foot.
 - Lingering over lava heats a disc until it breaks and throws you.
 - A small pointer on the rim shows where the rider is steering.
+- Over water at speed, a disc kicks up a rooster tail of spray behind it, like a jet skimming the sea.
 
 ## Portal
 - One per map. It pushes everything away instead of pulling things in.
@@ -87,6 +88,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 7. Portal pushes everything away.
 8. HUD cleanup: remove the tip-speed meter (show speed on the weapon instead), the pop-up text and the disc dots.
 9. Pause button, god mode test link, no mute on the left stick.
+10. Disc rooster tail: a spray of white water behind discs over water that grows with speed, plus a hiss.
 
 ## Later ideas
 - Tundra ice and frozen sea.
