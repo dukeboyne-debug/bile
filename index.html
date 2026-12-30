@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.4</title>
+<title>Bile v5.5</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.4 -->
+<!-- Bile v5.5 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -45,7 +45,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.4 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.5 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1572,7 +1572,7 @@ function checkPortalAndHeal(f) {
     if (Math.hypot(f.x - h.x, f.y - h.y) < 1.6) {
       if (!f.armR || !f.armL || f.torso > 0 || f.shieldBroken) {
         h.used = true;
-        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.wounds = 0;
+        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.shieldCrack = false; f.wounds = 0;
         if (f.ai) f.ai.flee = false;
         rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
         if (!f.isAI || nearP(f, 30)) { say(f.isAI ? 'ENEMY FOUND A HEAL' : 'HEALED', 1.8); sndAt(f, 'heal'); }
@@ -2148,18 +2148,28 @@ function resetWeapon(f) {
   w.a = wrap(f.axeA); w.w = 0; w.vx = w.vy = 0; w.prevT = f.axeT; w.ws = w.wsF = w.wsU = 0; w.desync = 0; w.recoil = 0;
   handPose(f, w.a, D.rest, _hp); w.gx = _hp.x; w.gy = _hp.y;
   if (D.chain) { w.bx = w.gx + Math.cos(w.a) * (D.len + D.chain.len * 0.8); w.by = w.gy + Math.sin(w.a) * (D.len + D.chain.len * 0.8); w.bvx = w.bvy = 0; }
-  shieldGoal(f, _hp); f.shx = _hp.x; f.shy = _hp.y; f.shvx = f.shvy = 0;
+  f.shRel = shieldTargetRel(f); shieldGoal(f, _hp); f.shx = _hp.x; f.shy = _hp.y; f.shvx = f.shvy = 0;
   if (f.off) withOff(f, offReset);
   w.pvx = f.vx; w.pvy = f.vy;
   f.trail = [];
   poseArms(f);
 }
-function shieldGoal(f, out) {
-  var rel = clamp(wrap(f.shT - f.face), CONE_L[0], CONE_L[1]);
-  if (f.shAsideT > 0) rel = -2.3;
-  var ang = f.face + rel, R = (f.shieldMode ? 1.3 : 1.1) + (f.bashT > 0 ? 0.45 * (f.bashT / 0.22) : 0);
+// Sketch body radius 0.55; game body radius 1. A moderate scale keeps the shield within arm reach.
+var SH_SCALE = (1 / 0.55) * (2 / 3);
+var SH_R = 1.6 * SH_SCALE, SH_BACK = 0.3 * SH_SCALE, SH_SPAN = 47 * Math.PI / 180;
+function shieldTargetRel(f) {
+  if (f.shAsideT > 0) return -2.15;
+  if (f.shieldMode || f.bashT > 0) return 0;
+  if ((f.shAttackT || 0) > 0) return -1.55;
+  return 0;
+}
+function shieldRel(f) { return f.shRel === undefined ? shieldTargetRel(f) : f.shRel; }
+function shieldHandAt(f, rel, out) {
+  var ang = f.face + rel;
+  var R = SH_R - SH_BACK - 0.20 + (f.bashT > 0 ? 0.30 * (f.bashT / 0.22) : 0);
   return clampReach(f, -1, Math.cos(ang) * R, Math.sin(ang) * R, out);
 }
+function shieldGoal(f, out) { return shieldHandAt(f, shieldTargetRel(f), out); }
 function poseArms(f) {
   var w = f.wpn;
   solveArm(f, f.ikR, w.gx, w.gy);
@@ -2175,7 +2185,12 @@ function updateFacing(f, v, dt) {
   var dO = o ? Math.hypot(o.x - f.x, o.y - f.y) : 99;
   var fleeing = f.isAI && f.ai.flee;
   if (f.isAI && f.ai.chop) { goal = f.ai.chopAng; rate = 8; }
-  else if (f.shieldMode) { goal = f.shT + 0.35; rate = 9; }
+  else if (f.shieldMode) {
+    if (!f.isAI && f.aiming) goal = f.shT;
+    else if (o && alive(o) && dO < 12) goal = Math.atan2(o.y - f.y, o.x - f.x);
+    else goal = f.face;
+    rate = 9;
+  }
   else if (!f.disc && !fleeing && dO < 7.5 && o.alive && !o.falling && (f.isAI || v < 0.6 || f.aiming || dO < 5)) { goal = Math.atan2(o.y - f.y, o.x - f.x); rate = 6; }
   else if (v > 0.6) { goal = Math.atan2(f.vy, f.vx); rate = 8; }
   else if (f.isAI && o) { goal = Math.atan2(o.y - f.y, o.x - f.x); rate = 5; }
@@ -2288,12 +2303,17 @@ function stepChain(f, dt) {
   var sp = Math.hypot(w.bvx, w.bvy); if (sp > 60) { w.bvx *= 60 / sp; w.bvy *= 60 / sp; }
 }
 function stepShield(f, dt) {
-  shieldGoal(f, _hp);
-  var k = 500, c = 36;
-  f.shvx += (k * (_hp.x - f.shx) - c * f.shvx) * dt; f.shvy += (k * (_hp.y - f.shy) - c * f.shvy) * dt;
-  f.shx += f.shvx * dt; f.shy += f.shvy * dt;
-  clampReach(f, -1, f.shx, f.shy, _hp); f.shx = _hp.x; f.shy = _hp.y;
-  f.shA = Math.atan2(f.shy, f.shx);
+  var w = f.wpn;
+  var attacking = !f.shieldMode && ((f.ai && (f.ai.stroke || f.ai.chop)) || Math.abs(w.w) > 1.1 || Math.abs(w.wsF || 0) > 1.5);
+  if (attacking) f.shAttackT = 0.38;
+  else f.shAttackT = Math.max(0, (f.shAttackT || 0) - dt);
+  var target = shieldTargetRel(f), cur = shieldRel(f);
+  f.shRel = cur + (target - cur) * (1 - Math.exp(-dt * (f.shieldMode ? 20 : 13)));
+  shieldHandAt(f, f.shRel, _hp);
+  f.shvx = (_hp.x - f.shx) / Math.max(dt, 0.0001);
+  f.shvy = (_hp.y - f.shy) / Math.max(dt, 0.0001);
+  f.shx = _hp.x; f.shy = _hp.y;
+  f.shA = f.face + f.shRel;
 }
 
 // velocity of a point on the weapon (body-centred coords), including body motion
@@ -2356,9 +2376,58 @@ function axeHead(f) {
   return { x: f.x + w.gx + Math.cos(w.a) * D.head, y: f.y + w.gy + Math.sin(w.a) * D.head, r: 0.38 };
 }
 function shieldPos(f) {
-  var L = f.ikL, d = Math.hypot(L.hx, L.hy) || 1, out = 0.25;
-  return { x: f.x + L.hx + L.hx / d * out, y: f.y + L.hy + L.hy / d * out, r: f.shieldMode ? 0.78 : 0.6 };
+  var a = f.face + shieldRel(f), c = Math.cos(a), sn = Math.sin(a);
+  var push = f.bashT > 0 ? 0.30 * (f.bashT / 0.22) : 0;
+  var cx = f.x + c * (-SH_BACK + push), cy = f.y + sn * (-SH_BACK + push);
+  return { x: cx + c * SH_R, y: cy + sn * SH_R, cx: cx, cy: cy, a: a,
+    R: SH_R, span: SH_SPAN, r: 0.12, thick: 0.12 };
 }
+// closest points between two line segments; stores weapon point W and shield point S
+var _ss = { wx: 0, wy: 0, sx: 0, sy: 0, d: 0 };
+function segSeg(ax, ay, bx, by, cx, cy, dx, dy) {
+  var rx = bx - ax, ry = by - ay, qx = dx - cx, qy = dy - cy;
+  var den = rx * qy - ry * qx;
+  if (Math.abs(den) > 1e-8) {
+    var t = ((cx - ax) * qy - (cy - ay) * qx) / den;
+    var u = ((cx - ax) * ry - (cy - ay) * rx) / den;
+    if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+      _ss.wx = _ss.sx = ax + rx * t; _ss.wy = _ss.sy = ay + ry * t; _ss.d = 0;
+      return _ss;
+    }
+  }
+  var best = Infinity;
+  for (var i = 0; i < 4; i++) {
+    var c;
+    if (i === 0) c = segClosest(ax, ay, cx, cy, dx, dy);
+    else if (i === 1) c = segClosest(bx, by, cx, cy, dx, dy);
+    else if (i === 2) c = segClosest(cx, cy, ax, ay, bx, by);
+    else c = segClosest(dx, dy, ax, ay, bx, by);
+    if (c.d < best) {
+      best = c.d;
+      if (i < 2) { _ss.wx = i === 0 ? ax : bx; _ss.wy = i === 0 ? ay : by; _ss.sx = c.x; _ss.sy = c.y; }
+      else { _ss.sx = i === 2 ? cx : dx; _ss.sy = i === 2 ? cy : dy; _ss.wx = c.x; _ss.wy = c.y; }
+    }
+  }
+  _ss.d = best;
+  return _ss;
+}
+var _shHit = { wx: 0, wy: 0, sx: 0, sy: 0, d: 0 };
+function shieldContact(s, ax, ay, bx, by) {
+  _shHit.d = Infinity;
+  var n = 4, a0 = s.a - s.span / 2;
+  var px = s.cx + Math.cos(a0) * s.R, py = s.cy + Math.sin(a0) * s.R;
+  for (var i = 1; i <= n; i++) {
+    var a = a0 + s.span * i / n;
+    var qx = s.cx + Math.cos(a) * s.R, qy = s.cy + Math.sin(a) * s.R;
+    var c = segSeg(ax, ay, bx, by, px, py, qx, qy);
+    if (c.d < _shHit.d) {
+      _shHit.d = c.d; _shHit.wx = c.wx; _shHit.wy = c.wy; _shHit.sx = c.sx; _shHit.sy = c.sy;
+    }
+    px = qx; py = qy;
+  }
+  return _shHit;
+}
+function heavyShieldHit(w) { return w.key === 'maul' || w.key === 'flail' || w.key === 'zweihander'; }
 
 function splash(x, y, n, big) {
   for (var i = 0; i < n; i++) {
@@ -2417,28 +2486,43 @@ function blockCheck(att, def) {
   var w = att.wpn, D = w.def, s = shieldPos(def);
   var sx = s.x - att.x, sy = s.y - att.y, ux = Math.cos(w.a), uy = Math.sin(w.a);
   var ball = false, cx, cy, d, rad = D.chain ? 0.1 : 0.18;
-  var c = segClosest(sx, sy, w.gx + ux * 0.2, w.gy + uy * 0.2, w.gx + ux * D.len, w.gy + uy * D.len);
-  if (D.smash && (c.x - w.gx) * ux + (c.y - w.gy) * uy > 1.6) rad = 0.4;
-  cx = c.x; cy = c.y; d = c.d;
+  // only the outer face blocks; attacks from behind or around the ends pass through
+  var acx = Math.cos(s.a), acy = Math.sin(s.a);
+  if ((att.x - s.cx) * acx + (att.y - s.cy) * acy < -0.15) return false;
+  var c = shieldContact(s, att.x + w.gx + ux * 0.2, att.y + w.gy + uy * 0.2,
+    att.x + w.gx + ux * D.len, att.y + w.gy + uy * D.len);
+  cx = c.wx - att.x; cy = c.wy - att.y; sx = c.sx - att.x; sy = c.sy - att.y; d = c.d;
+  if (D.smash && (cx - w.gx) * ux + (cy - w.gy) * uy > 1.6) rad = 0.4;
+  if (w.def === WEAPONS.axe) {
+    // broad axe head can meet the shield even when the haft passes just outside it
+    var hx0 = att.x + w.gx + ux * 1.62, hy0 = att.y + w.gy + uy * 1.62;
+    c = shieldContact(s, hx0 + uy * 1.0, hy0 - ux * 1.0, hx0 - uy * 1.0, hy0 + ux * 1.0);
+    if (c.d < d) { cx = c.wx - att.x; cy = c.wy - att.y; sx = c.sx - att.x; sy = c.sy - att.y; d = c.d; }
+  }
   if (D.chain) {
-    var bd = Math.hypot(w.bx - sx, w.by - sy);
-    if (bd < s.r + D.chain.r) { ball = true; cx = w.bx; cy = w.by; d = bd; rad = D.chain.r; }
+    c = shieldContact(s, att.x + w.bx, att.y + w.by, att.x + w.bx, att.y + w.by);
+    var bd = c.d;
+    if (bd < s.r + D.chain.r) {
+      ball = true; cx = w.bx; cy = w.by; sx = c.sx - att.x; sy = c.sy - att.y; d = bd; rad = D.chain.r;
+    }
   }
   if (d >= s.r + rad) return false;
-  var nx = d > 1e-5 ? (cx - sx) / d : -ux, ny = d > 1e-5 ? (cy - sy) / d : -uy;
+  var nx = sx - (s.cx - att.x), ny = sy - (s.cy - att.y), nl = Math.hypot(nx, ny) || 1;
+  nx /= nl; ny /= nl;
   var pen = s.r + rad - d;
   // a weapon that has slipped behind the shield is not trapped there
-  var ox = s.x - def.x, oy = s.y - def.y, ol = Math.hypot(ox, oy) || 1;
-  if (!ball && (nx * ox + ny * oy) / ol < -0.35) return false;
+  var depth = (cx - (s.cx - att.x)) * nx + (cy - (s.cy - att.y)) * ny - s.R;
+  if (depth < -0.45) return false;
   var vx, vy;
   if (ball) { vx = w.bvx + att.vx; vy = w.bvy + att.vy; } else { wVel(att, cx, cy, _v); vx = _v.x; vy = _v.y; }
   var vn = (vx - def.vx) * nx + (vy - def.vy) * ny;
   var imp = Math.max(0, -vn), w0 = w.w;
-  if (D.smash) {
+  if (heavyShieldHit(w) && (!D.chain || ball)) {
     // the maul's momentum carries into the shield even if the haft brushed it first
-    var mimp = Math.max(imp, (w.peak || 0) * D.full / 14);
+    var mimp = D.smash ? Math.max(imp, (w.peak || 0) * D.full / 14) :
+      Math.max(imp, ball ? Math.hypot(vx - def.vx, vy - def.vy) : Math.abs(w0) * D.head);
     if (mimp > 5 && w.blockCd <= 0 && att.hitCd <= 0) { smashShield(att, def, mimp, nx, ny, att.x + cx, att.y + cy, w0); return true; }
-    return false;
+    if (D.smash) return false;
   }
   if (ball) {
     w.bx += nx * pen; w.by += ny * pen;
@@ -2461,6 +2545,9 @@ function blockCheck(att, def) {
     if (pw > 8) { var b = att.disc || att; b.vx -= bx / bl * 1.5; b.vy -= by / bl * 1.5; }
     chipBurst(att.x + cx, att.y + cy, 4, '#ffd890', -nx, -ny, 5);
     stats.blocks++; noteHit(def, att);
+    if (!heavyShieldHit(w)) {
+      def.shAsideT = 0.35; def.shieldMode = false;
+    }
     sndAt(def, 'clang');
   }
   return true;
@@ -2469,7 +2556,7 @@ function blockCheck(att, def) {
 function covered(att, def, p) {
   if (!hasShield(def) || !def.shieldMode) return false;
   var s = shieldPos(def);
-  return segClosest(s.x, s.y, att.x, att.y, p.x, p.y).d < s.r * 0.8 && Math.hypot(s.x - att.x, s.y - att.y) < Math.hypot(p.x - att.x, p.y - att.y);
+  return shieldContact(s, att.x, att.y, p.x, p.y).d < s.thick;
 }
 var PART_ORDER = ['head', 'armL', 'armR', 'torso'];
 function hitTarget(att, def) {
@@ -2625,7 +2712,7 @@ function finishArms(f) {
 function bashTarget(att, def) {
   if (att.bashT <= 0 || !hasShield(att) || att.falling || def.falling || !def.alive || att.bashHit) return;
   var s = shieldPos(att);
-  var d = Math.hypot(s.x - def.x, s.y - def.y);
+  var d = shieldContact(s, def.x, def.y, def.x, def.y).d;
   var closing = Math.hypot(att.vx, att.vy);
   if (d < s.r + 0.95 + 0.3 && closing > 2) {
     var nx = def.x - att.x, ny = def.y - att.y, nd = Math.hypot(nx, ny) || 1;
@@ -2877,14 +2964,29 @@ else if (!fleeing && ai.wGoal) goal = ai.wGoal;
     var mm = Math.min(1, Math.hypot(mx, my));
     ai.mvx = sd.x * mm; ai.mvy = sd.y * mm;
 
-    // guard: raise shield if opponent is swinging nearby
+    // guard: turn the narrow shield toward the incoming weapon; avoid heavy blows when possible
     var committed = ai.stroke && (ai.stroke.ph === 'swing' || ai.stroke.bold);
-    if (hasShield(f) && !committed && oSwinging && dist < weaponReach(o) + 2.5 && ai.guardT <= 0 && Math.random() < 0.6) { ai.guardT = rr(0.35, 0.6); ai.stroke = null; }
-    if (hasShield(f) && !ai.stroke && dist < 2.8 && ai.guardT <= 0 && Math.random() < 0.1) { f.bashReq = true; ai.guardT = 0.3; }
+    var incoming = armed(o) && !o.shieldMode && (oSwinging || (o.ai && o.ai.stroke) || (!o.isAI && o.aiming && Math.abs(o.wpn.wsF || 0) > 2));
+    var heavyIn = o.wpn && heavyShieldHit(o.wpn);
+    if (hasShield(f) && !committed && !fleeing && incoming && dist < weaponReach(o) + 1.8 && ai.guardT <= 0) {
+      var guardChance = heavyIn ? (f.shieldCrack ? 0.15 : 0.3) : 0.78;
+      if (Math.random() < guardChance) { ai.guardT = rr(0.30, 0.52); ai.stroke = null; }
+      else if (heavyIn) ai.retreatT = Math.max(ai.retreatT, 0.22);
+    }
+    if (!fleeing && hasShield(o) && o.shieldMode && !heavyShieldHit(f.wpn)) {
+      // work around the raised shield toward its nearer open edge
+      var osh = shieldPos(o), fromO = Math.atan2(f.y - o.y, f.x - o.x);
+      var offS = wrap(fromO - osh.a);
+      ai.circleDir = offS >= 0 ? 1 : -1;
+    }
+    if (hasShield(f) && !ai.stroke && Math.abs(wrap(f.face + shieldRel(f) - toO)) < 0.7 && dist < 2.8 && ai.guardT <= 0 && Math.random() < 0.1) { f.bashReq = true; ai.guardT = 0.3; }
     if (canHit && !fleeing && ai.guardT <= 0 && ai.retreatT <= 0 && !ai.stroke && dist < reachA + 1.6 && ai.coolT <= 0) {
       var cur = wrap(f.wpn.a - toO), sd2 = Math.abs(cur) > 0.4 ? (cur > 0 ? 1 : -1) : (Math.random() < 0.5 ? 1 : -1);
-      // usually come in from the side the foe's shield isn't covering
-      if (hasShield(o) && Math.random() < 0.8) { var sp1 = shieldPos(o); sd2 = wrap(Math.atan2(sp1.y - f.y, sp1.x - f.x) - toO) > 0 ? -1 : 1; }
+      // usually strike through the open side of the foe's shield
+      if (hasShield(o) && Math.random() < 0.9) {
+        var sp1 = shieldPos(o), shOff = wrap(sp1.a - Math.atan2(f.y - o.y, f.x - o.x));
+        sd2 = Math.abs(shOff) < 0.15 ? (o.shieldBroken ? sd2 : -1) : (shOff > 0 ? 1 : -1);
+      }
       ai.stroke = { ph: 'wind', t: 0, side: sd2, amp: rr(1.3, 1.9), lead: rr(1.0, 1.35), bold: Math.random() < 0.6 };
     if (WD.smash) { ai.stroke.amp = rr(1.8, 2.2); ai.stroke.lead = rr(1.3, 1.6); }
     }
@@ -2893,7 +2995,7 @@ else if (!fleeing && ai.wGoal) goal = ai.wGoal;
   ai.phase = ai.stroke ? ai.stroke.ph : 'idle';
 
   f.mv = { x: ai.mvx, y: ai.mvy, m: Math.hypot(ai.mvx, ai.mvy) };
-  var guard = ai.guardT > 0 && hasShield(f);
+  var guard = ai.guardT > 0 && hasShield(f) && !(ai.stroke && ai.stroke.ph === 'swing');
   f.shieldMode = guard;
   if (guard) { f.shT = toO; }
   else if (canHit) {
@@ -3442,9 +3544,7 @@ function drawBody(x, y, face, opt) {
   var r = 1;
   ctx.save();
   ctx.translate(x, y); ctx.rotate(face);
-  ctx.fillStyle = opt.suit;
-  ctx.fillRect(r * 0.1, -r * 0.55, r * 0.55, r * 0.3);
-  ctx.fillRect(r * 0.1, r * 0.25, r * 0.55, r * 0.3);
+  // feet are drawn separately beneath each fighter
   ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 0.62, r * 0.95, 0, 0, Math.PI * 2);
   ctx.fillStyle = opt.flash ? '#f2e6d0' : opt.suit; ctx.fill();
   ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2 / cam.zoom; ctx.stroke();
@@ -3472,67 +3572,146 @@ function drawArm(f, arm, skin, suit) {
 }
 function drawHand(f, arm, skin) { circle(f.x + arm.hx, f.y + arm.hy, 0.19, skin, '#1d1712', 1.5 / cam.zoom); }
 
-// v5.4 visual axe pose: the elbow and hand lead like a bat swing; the blade centre stays put.
+// v5.5: visual arc-swing poses only. Physical weapons and hitboxes remain unchanged.
+// Canonical right-to-left swing: weapon angle, hand bearing around shoulder, arm distance, elbow bend.
+// Angles are degrees; positive is to the right. Reverse swings mirror the pose.
+var ARC_POSE = [
+  [-180, 118, 0.92, -1.00],
+  [-137,  85, 0.85, -1.00],
+  [-110, -10, 1.68,  0.00],
+  [ -80, -48, 1.36,  1.00],
+  [ -40, -25, 1.62,  0.55],
+  [   0,   0, 1.76,  0.00],
+  [  55,  48, 1.46, -0.70],
+  [ 110, 100, 1.03, -1.00],
+  [ 150, 118, 0.90, -1.00],
+  [ 180, 118, 0.92, -1.00]
+];
+function isArcWeapon(w) { return w.key === 'axe' || w.key === 'flail' || w.key === 'maul' || w.key === 'zweihander'; }
+function arcPoseAt(q, out) {
+  var i = 0;
+  while (i < ARC_POSE.length - 2 && q > ARC_POSE[i + 1][0]) i++;
+  var a = ARC_POSE[i], b = ARC_POSE[i + 1];
+  var t = clamp((q - a[0]) / (b[0] - a[0]), 0, 1);
+  t = t * t * (3 - 2 * t);
+  var bearing = (a[1] + (b[1] - a[1]) * t) * Math.PI / 180;
+  var d = a[2] + (b[2] - a[2]) * t;
+  out.x = Math.cos(bearing) * d; out.y = Math.sin(bearing) * d;
+  out.b = a[3] + (b[3] - a[3]) * t;
+  return out;
+}
+var _arc = { x: 0, y: 0, b: 0 };
+function visualIK(arm, sx, sy, hx, hy, bs) {
+  var ax = hx - sx, ay = hy - sy, al = Math.hypot(ax, ay) || 1;
+  var d = clamp(al, 0.62, UPPER + FORE), qx = ax / al, qy = ay / al;
+  if (al < 0.01) { qx = 1; qy = 0; }
+  hx = sx + qx * d; hy = sy + qy * d;
+  var along = d / 2;
+  var eh = Math.sqrt(Math.max(0, UPPER * UPPER - along * along)) * bs;
+  arm.sx = sx; arm.sy = sy; arm.hx = hx; arm.hy = hy;
+  arm.ex = sx + qx * along - qy * eh;
+  arm.ey = sy + qy * along + qx * eh;
+  arm.bend = Math.acos(clamp((2 * UPPER * UPPER - d * d) / (2 * UPPER * UPPER), -1, 1));
+  return arm;
+}
 function axeVisual(f, arm) {
   var w = f.wpn, physical = arm || f.ikR;
   var v = w.vis;
-  if (!v) v = w.vis = { side: physical.side, sx: 0, sy: 0, ex: 0, ey: 0, hx: 0, hy: 0, bend: 2.1, lead: -physical.side, target: -physical.side, swing: 0, t: simTime, ls: 0, ll: 0 };
+  if (!v) v = w.vis = { side: physical.side, sx: 0, sy: 0, ex: 0, ey: 0, hx: 0, hy: 0, bend: 0,
+    t: simTime, dir: -1, idle: 0, hold: 0, lx: 0, ly: 0, lb: 0, va: w.a, relA: 0, init: false, amount: 1,
+    left: makeArm(-1) };
   var dt = clamp(simTime - v.t, 0, 0.1);
   v.t = simTime;
-  if (w.w > 1.2) v.target = 1;
-  else if (w.w < -1.2) v.target = -1;
-  var want = clamp((Math.max(Math.abs(w.w), Math.abs(w.wsF || 0) * 0.65) - 1.0) / 6.5, 0, 1);
-  if (dt > 0) {
-    // when reversing, pass through a nearly straight arm rather than snapping the elbow
-    v.lead += (v.target - v.lead) * (1 - Math.exp(-dt / 0.10));
-    v.swing += (want - v.swing) * (1 - Math.exp(-dt / (want > v.swing ? 0.09 : 0.28)));
-  }
+  if (w.w < -0.8) v.dir = -1;
+  else if (w.w > 0.8) v.dir = 1;
+
+  var active = Math.abs(w.w) > 0.65 || Math.abs(w.wsF || 0) > 0.9 ||
+    !!(f.ai && (f.ai.stroke || f.ai.chop)) || (!f.isAI && f.aiming && useTouch) ||
+    (!f.isAI && f.aiming && gp.connected && gp.rm > 0);
+  if (active) v.hold = 0.35;
+  else v.hold = Math.max(0, v.hold - dt);
+
+  var m = v.dir < 0 ? 1 : -1;
+  var rel = wrap(w.a - f.face);
+  arcPoseAt(wrap(rel * m) * 180 / Math.PI, _arc);
+  var tx = _arc.x, ty = _arc.y * m, tb = _arc.b * m;
+  var idleTarget = v.hold > 0 && !f.shieldMode ? 0 : 1;
+  if (f.shieldMode) idleTarget = 1;
+  if (!v.init) v.idle = idleTarget;
+  else v.idle += (idleTarget - v.idle) * (1 - Math.exp(-dt / (idleTarget ? 0.28 : 0.07)));
+
+  // ready pose: elbow forward, weapon trailing out to the right side
+  var ir = 100 * Math.PI / 180;
+  tx += (Math.cos(ir) * 1.03 - tx) * v.idle;
+  ty += (Math.sin(ir) * 1.03 - ty) * v.idle;
+  tb += (-1 - tb) * v.idle;
+
   var S = shoulder(f, physical.side);
-  var bx = w.gx + Math.cos(w.a) * 1.62, by = w.gy + Math.sin(w.a) * 1.62;
-  var dx = bx - S.x, dy = by - S.y, d = Math.hypot(dx, dy) || 0.001;
-  var ux = dx / d, uy = dy / d;
-  var tuck = clamp((1 - w.ext) * 0.5, 0, 0.2);
-  var armD = 1.49 + 0.23 * v.swing - tuck;
-  var haft = 1.80 + 0.06 * (1 - v.swing); // original grip-to-blade-centre distance: 1.62
-  haft = clamp(haft, Math.abs(d - armD) + 0.02, d + armD - 0.02);
-  var x = (armD * armD - haft * haft + d * d) / (2 * d);
-  var h = Math.sqrt(Math.max(0, armD * armD - x * x));
-  var handSide = physical.side;
-  var hx = S.x + ux * x - uy * h * handSide;
-  var hy = S.y + uy * x + ux * h * handSide;
-  var ax = hx - S.x, ay = hy - S.y, ad = clamp(Math.hypot(ax, ay), 0.01, UPPER + FORE - 0.005);
-  var al = Math.hypot(ax, ay) || 1, qx = ax / al, qy = ay / al;
-  var along = (UPPER * UPPER - FORE * FORE + ad * ad) / (2 * ad);
-  var eh = Math.sqrt(Math.max(0, UPPER * UPPER - along * along));
-  // smooth signed bend; magnitude falls during a reversal
-  var bs = clamp(v.lead * 1.6, -1, 1);
-  v.sx = S.x; v.sy = S.y;
-  v.ex = S.x + qx * along - qy * eh * bs;
-  v.ey = S.y + qy * along + qx * eh * bs;
-  v.hx = hx; v.hy = hy;
-  v.bend = Math.acos(clamp((UPPER * UPPER + FORE * FORE - ad * ad) / (2 * UPPER * FORE), -1, 1));
-  var rx = hx - w.gx, ry = hy - w.gy;
-  v.ls = rx * Math.cos(w.a) + ry * Math.sin(w.a);
-  v.ll = -rx * Math.sin(w.a) + ry * Math.cos(w.a);
-  v.bx = bx; v.by = by;
+  var two = w.def.hands === 2 && f.armL;
+  if (two) {
+    // center a two-handed weapon enough for both hands to stay on the haft
+    tx *= 0.80; ty = ty * 0.55 - 0.50;
+    var td = Math.hypot(tx, ty);
+    if (td > UPPER + FORE) { tx *= (UPPER + FORE) / td; ty *= (UPPER + FORE) / td; }
+    if (td < 0.68) { tx = tx / (td || 1) * 0.68; ty = ty / (td || 1) * 0.68; }
+  }
+
+  // zweihander thrusts retain their previous pose
+  var amount = 1;
+  if (w.key === 'zweihander') {
+    var retracted = clamp((0.88 - w.ext) / 0.25, 0, 1);
+    var arcAmount = clamp((Math.abs(w.w) - 1.0) / 2.5, 0, 1);
+    amount = 1 - retracted * (1 - arcAmount);
+  }
+  v.amount = amount;
+  var c = Math.cos(f.face), sn = Math.sin(f.face);
+  var ox = physical.hx - S.x, oy = physical.hy - S.y;
+  var pfx = ox * c + oy * sn, prt = -ox * sn + oy * c;
+  tx = pfx + (tx - pfx) * amount;
+  ty = prt + (ty - prt) * amount;
+
+  var ta = lerpAng(w.a, f.face + 110 * Math.PI / 180, v.idle * amount);
+  var taRel = wrap(ta - f.face);
+  if (!v.init) {
+    v.lx = tx; v.ly = ty; v.lb = tb; v.relA = taRel; v.init = true;
+  } else if (dt > 0) {
+    var k = 1 - Math.exp(-dt / 0.035);
+    v.lx += (tx - v.lx) * k; v.ly += (ty - v.ly) * k;
+    v.lb += (tb - v.lb) * k;
+    v.relA += wrap(taRel - v.relA) * (1 - Math.exp(-dt / 0.025));
+  }
+  var hx = S.x + c * v.lx - sn * v.ly;
+  var hy = S.y + sn * v.lx + c * v.ly;
+  visualIK(v, S.x, S.y, hx, hy, clamp(v.lb, -1, 1));
+  v.va = wrap(f.face + v.relA);
+  if (two) {
+    var L = shoulder(f, -1);
+    solveArm(f, v.left, v.hx - Math.cos(v.va) * 0.30, v.hy - Math.sin(v.va) * 0.30);
+  }
   return v;
 }
 function drawAxe(f, off) {
   var w = off || f.wpn;
-  var VA = !off && w.key === 'axe' && f.armR ? axeVisual(f) : null;
+  var VA = !off && isArcWeapon(w) && f.armR ? axeVisual(f) : null;
+  var showX = w.gx, showY = w.gy, showA = w.a;
   if (VA) {
-    // rotate the complete visual axe around the unchanged blade centre so the haft stays straight
-    var va = Math.atan2(VA.by - VA.hy, VA.bx - VA.hx);
-    var vl = Math.hypot(VA.bx - VA.hx, VA.by - VA.hy);
-    VA.ls = 1.62 - vl; VA.ll = 0;
-    drawShape(w.key, f.x + VA.bx - Math.cos(va) * 1.62, f.y + VA.by - Math.sin(va) * 1.62, va, f.axeSpeed > 12.5, 1, VA);
+    showX = VA.hx; showY = VA.hy; showA = VA.va;
+    drawShape(w.key, f.x + showX, f.y + showY, showA, f.axeSpeed > 12.5, 1);
   } else drawShape(w.key, f.x + w.gx, f.y + w.gy, w.a, (off ? off.power : f.axeSpeed) > 12.5, 1);
   var D = w.def, hot = f.axeSpeed > 12.5;
   if (D.chain) {
-    var tx = f.x + w.gx + Math.cos(w.a) * D.len, ty = f.y + w.gy + Math.sin(w.a) * D.len;
-    for (var i = 1; i < 6; i++) circle(tx + (f.x + w.bx - tx) * i / 6, ty + (f.y + w.by - ty) * i / 6, 0.07, '#9a9a92');
-    circle(f.x + w.bx, f.y + w.by, D.chain.r, hot ? '#ffb050' : '#55585c', '#1a1a1a', 2 / cam.zoom);
-    circle(f.x + w.bx - 0.1, f.y + w.by - 0.1, 0.1, '#a0a0a0');
+    var tx = f.x + showX + Math.cos(showA) * D.len, ty = f.y + showY + Math.sin(showA) * D.len;
+    var bx0 = w.bx, by0 = w.by;
+    if (VA) {
+      // carry the chain along with the visual handle, preserving its length and lag
+      var da = VA.va - w.a, cc = Math.cos(da), ss = Math.sin(da);
+      var qx0 = w.bx - w.gx, qy0 = w.by - w.gy;
+      bx0 = showX + qx0 * cc - qy0 * ss;
+      by0 = showY + qx0 * ss + qy0 * cc;
+    }
+    for (var i = 1; i < 6; i++) circle(tx + (f.x + bx0 - tx) * i / 6, ty + (f.y + by0 - ty) * i / 6, 0.07, '#9a9a92');
+    circle(f.x + bx0, f.y + by0, D.chain.r, hot ? '#ffb050' : '#55585c', '#1a1a1a', 2 / cam.zoom);
+    circle(f.x + bx0 - 0.1, f.y + by0 - 0.1, 0.1, '#a0a0a0');
   }
 }
 function drawShape(key, x, y, a, hot, sc, VA) {
@@ -3621,13 +3800,58 @@ ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
   ctx.restore();
 }
 
+function drawShieldPlank(cx, cy, a, R, a0, a1) {
+  ctx.beginPath(); ctx.arc(cx, cy, R, a + a0, a + a1);
+  ctx.lineCap = 'round'; ctx.strokeStyle = '#2a2016'; ctx.lineWidth = 0.30; ctx.stroke();
+  ctx.lineCap = 'butt'; ctx.strokeStyle = '#8a6a3a'; ctx.lineWidth = 0.18; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, R + 0.025, a + a0 + 0.04, a + a1 - 0.04);
+  ctx.strokeStyle = '#b08d55'; ctx.lineWidth = 0.045; ctx.stroke();
+}
 function drawShield(f) {
   var s = shieldPos(f);
-  circle(s.x, s.y, s.r, '#6e5636', '#2a2016', 2 / cam.zoom);
-  circle(s.x, s.y, s.r * 0.72, null, '#8d7248', 2 / cam.zoom);
-  circle(s.x, s.y, s.r * 0.2, '#a8a49a', '#2a2a28', 1.5 / cam.zoom);
+  drawShieldPlank(s.cx, s.cy, s.a, s.R, -s.span / 2, s.span / 2);
+  if (f.shieldCrack) {
+    var c = Math.cos(s.a), n = Math.sin(s.a);
+    ctx.beginPath();
+    ctx.moveTo(s.x + c * 0.15 - n * 0.08, s.y + n * 0.15 + c * 0.08);
+    ctx.lineTo(s.x + c * 0.03 + n * 0.07, s.y + n * 0.03 - c * 0.07);
+    ctx.lineTo(s.x - c * 0.04 - n * 0.09, s.y - n * 0.04 + c * 0.09);
+    ctx.lineTo(s.x - c * 0.15 + n * 0.04, s.y - n * 0.15 - c * 0.04);
+    ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 0.055; ctx.stroke();
+  }
+}
+function drawShieldArm(f, skin, sleeve) {
+  var s = shieldPos(f), L = shoulder(f, -1);
+  // connect the left hand to the middle of the visible plank
+  var hx = s.x - Math.cos(s.a) * 0.16 - f.x, hy = s.y - Math.sin(s.a) * 0.16 - f.y;
+  if (!f.visShield) f.visShield = makeArm(-1);
+  visualIK(f.visShield, L.x, L.y, hx, hy, -1);
+  drawArm(f, f.visShield, skin, sleeve);
 }
 
+function drawFeet(f) {
+  var amp = f.disc || !f.alive || f.falling ? 0 : (f.footAmp || 0);
+  var phase = 0;
+  if (amp > 0 && f.snd) {
+    var st = f.snd, speed = Math.hypot(f.vx, f.vy);
+    var stride = st.stride || 1.05 + 0.65 * Math.min(clamp(speed / 6.2, 0, 1.25), 1);
+    var u = clamp(st.dist / stride, 0, 1);
+    var end = st.foot || 1;
+    // the planted foot lands as each footstep sounds; the other foot swings forward between sounds
+    phase = -end * Math.cos(Math.PI * u) * amp;
+  }
+  ctx.save(); ctx.translate(f.x, f.y); ctx.rotate(f.face);
+  ctx.fillStyle = '#302217';
+  for (var i = -1; i <= 1; i += 2) {
+    var off = i === -1 ? phase : -phase;
+    // side position lets the small feet peek out beside the torso
+    ctx.beginPath();
+    // small nubs peek out at the sides, where the head and arms leave them visible
+    ctx.ellipse(-0.15 + off * 0.27, i * 0.93, 0.17, 0.13, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
 function drawFighter(f) {
   if (!f.alive && (f.falling || f.escaped)) return; // fully fallen
   var skin = f.isAI ? '#b9a58c' : '#d8c3a5', suit = f.isAI ? (f.suit || '#4d5560') : '#4a3326';
@@ -3655,16 +3879,25 @@ function drawFighter(f) {
     suit = HR.suit; sleeve = HR.sleeve;
     heroTrim = HR.trim; // highlight follows the suit; no disc-like circle under the fighter
   }
+  drawFeet(f);
   drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim });
-  if (f.armL) drawArm(f, f.ikL, skin, sleeve);
-  if (ownsShield(f)) drawShield(f);
+  var twoArc = f.armR && f.armL && f.wpn.def.hands === 2 && isArcWeapon(f.wpn);
+  var rightArm = f.armR && isArcWeapon(f.wpn) ? axeVisual(f) : f.ikR;
+  if (f.armL) {
+    if (ownsShield(f)) drawShieldArm(f, skin, sleeve);
+    else if (twoArc && rightArm.amount > 0.5) drawArm(f, rightArm.left, skin, sleeve);
+    else drawArm(f, f.ikL, skin, sleeve);
+  }
+  if (ownsShield(f)) {
+    drawShield(f);
+    drawHand(f, f.visShield, skin);
+  }
   if (f.off && f.armL) { drawAxe(f, f.off); drawHand(f, f.ikL, skin); }
   if (f.armR) {
-    var rightArm = f.wpn.key === 'axe' ? axeVisual(f) : f.ikR;
     drawArm(f, rightArm, skin, sleeve);
     drawAxe(f);
     drawHand(f, rightArm, skin);
-    if (f.armL && f.wpn.def.hands === 2) drawHand(f, f.ikL, skin);
+    if (f.armL && f.wpn.def.hands === 2) drawHand(f, twoArc && rightArm.amount > 0.5 ? rightArm.left : f.ikR, skin);
   }
   if (f.head) circle(f.x + Math.cos(f.face) * 0.22, f.y + Math.sin(f.face) * 0.22, 0.46, f.flash > 0 ? '#fff4e0' : skin, '#1d1712', 2 / cam.zoom);
   if (f.falling && f.fallWhy === 'lava') { ctx.globalAlpha = 0.55 * k; circle(f.x, f.y, 1.6, '#ff6a1a'); }
@@ -3939,7 +4172,8 @@ function drawWorld() {
   for (var q = 0; q < parts.length; q++) {
     var pt = parts[q];
     ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(pt.a);
-    if (pt.kind === 'head') { circle(0, 0, pt.r, pt.skin, '#1d1712', 2 / z); circle(-pt.r * 0.6, 0, pt.r * 0.35, '#7a1f1a'); }
+    if (pt.kind === 'shield') { drawShieldPlank(-SH_R, 0, 0, SH_R, -SH_SPAN / 4, SH_SPAN / 4); }
+    else if (pt.kind === 'head') { circle(0, 0, pt.r, pt.skin, '#1d1712', 2 / z); circle(-pt.r * 0.6, 0, pt.r * 0.35, '#7a1f1a'); }
     else { ctx.strokeStyle = pt.skin; ctx.lineWidth = 0.26; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(-pt.r, 0); ctx.lineTo(pt.r * 0.6, 0); ctx.stroke(); circle(pt.r * 0.6, 0, 0.28, pt.skin, '#1d1712', 1.5 / z); circle(-pt.r, 0, 0.16, '#7a1f1a'); }
     ctx.restore();
   }
@@ -4251,7 +4485,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.4';
+    var vt = 'Bile v5.5';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -4748,12 +4982,17 @@ function sndWatch(dt) {
     var moved = Math.hypot(f.x - st.x, f.y - st.y);
     st.x = f.x; st.y = f.y;
     var speed = Math.hypot(f.vx, f.vy);
-    if (live && !f.disc && !st.disc && speed > 0.45 && moved < 3 && !round.over) {
+    var walking = live && !f.disc && !st.disc && speed > 0.45 && moved < 3 && !round.over;
+    if (f.disc || !live) f.footAmp = 0;
+    else f.footAmp = (f.footAmp || 0) + ((walking ? 1 : 0) - (f.footAmp || 0)) * (1 - Math.exp(-dt / 0.10));
+    if (walking) {
       st.dist += moved;
       var k = clamp(speed / 6.2, 0, 1.25);
       var stride = 1.05 + 0.65 * Math.min(k, 1);
+      st.stride = stride;
       if (st.dist >= stride) {
         st.dist -= stride;
+        st.foot = -(st.foot || 1);
         if (f === P) sndAt(f, 'step', k);
         else if (sndPrev.enemyStepCool <= 0 && nearP(f, 28)) {
           sndAt(f, 'step', k * 0.7); sndPrev.enemyStepCool = 0.07;
@@ -5020,15 +5259,26 @@ function smashShield(att, def, imp, nx, ny, wx, wy, w0) {
   var w = att.wpn, D = w.def, M = D.smash, pw = 14 * imp / D.full;
   var bx = def.x - att.x, by = def.y - att.y, bl = Math.hypot(bx, by) || 1; bx /= bl; by /= bl;
   w.blockCd = 0.5; w.peak = 0; att.hitCd = 0.3; stats.blocks++; noteHit(def, att);
-  if (pw >= M.breakAt) {
+  var breakAt = M ? M.breakAt : 10;
+  if (pw >= breakAt || def.shieldCrack) {
+    var sh = shieldPos(def);
     def.shieldBroken = true; def.shieldMode = false; stats.shieldsBroken++;
+    // two visible halves fall away from the fighter
+    for (var i = 0; i < 2; i++) {
+      var side = i ? 1 : -1;
+      parts.push({ kind: 'shield', x: sh.x - Math.sin(sh.a) * side * 0.38, y: sh.y + Math.cos(sh.a) * side * 0.38,
+        vx: Math.cos(sh.a) * 3.5 - Math.sin(sh.a) * side * 5.0 + def.vx,
+        vy: Math.cos(sh.a) * 3.5 + Math.cos(sh.a) * side * 5.0 + def.vy,
+        a: sh.a, w: side * 6, r: 0.4, skin: '#8a6a3a', half: side });
+    }
     chipBurst(wx, wy, 16, '#8d7248', -bx, -by, 8); chipBurst(wx, wy, 6, '#a8a49a', -bx, -by, 7);
     sndAt(def, 'crumble', 'wall'); sndAt(def, 'smash', pw);
     if (att === P || def === P) say(def === P ? 'YOUR SHIELD SHATTERED' : 'SHIELD SHATTERED', 1.5);
-    launch(def, bx, by, 12, true); w.w = w0 * 0.3;
+    launch(def, bx, by, M ? 12 : 7, M ? true : false); w.w = w0 * 0.3;
   } else {
-    def.shAsideT = 0.9; def.shieldMode = false; sndAt(def, 'clang'); sndAt(def, 'smash', pw);
-    launch(def, bx, by, 7, pw >= M.unseat); w.w = -w0 * 0.3;
+    def.shieldCrack = true;
+    def.shAsideT = 0.45; def.shieldMode = false; sndAt(def, 'clang'); sndAt(def, 'smash', pw);
+    launch(def, bx, by, 7, M ? pw >= M.unseat : false); w.w = -w0 * 0.3;
   }
   w.recoil = 0.15;
 }
@@ -5124,7 +5374,8 @@ function hookCheck(att, def) {
   var inward = -(w.vx * ux + w.vy * uy);
   var pulling = w.pullT > 0 && inward > -0.5;
   var sh = hasShield(def) ? shieldPos(def) : null;
-  var onShield = sh && segClosest(sh.x - att.x, sh.y - att.y, ax, ay, bx, by).d < sh.r + H.r * 0.7;
+  var onShield = sh && shieldContact(sh, att.x + ax, att.y + ay, att.x + bx, att.y + by).d < sh.r + H.r * 0.7 &&
+    (att.x - sh.cx) * Math.cos(sh.a) + (att.y - sh.cy) * Math.sin(sh.a) >= -0.15;
   var bp = bodyParts(def), part = null;
   var order = ['armL', 'armR', 'torso'];
   for (var i = 0; i < 3; i++) { var p = bp[order[i]]; if (order[i] !== 'torso' && !def[order[i]]) continue; if (segClosest(p.x - att.x, p.y - att.y, ax, ay, bx, by).d < p.r + H.r * 0.6) { part = order[i]; break; } }
@@ -5562,6 +5813,8 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v55: { pose: axeVisual, block: blockCheck, parts: function () { return parts; }, think: aiThink,
+    input: function (k, down) { keys[k] = down; } },
   v54: {
     axe: axeVisual, spatial: spatialAudio, portalGain: portalAudibility, at: sndAt,
     audio: function () { return { discs: discLoops, portal: portalLoop, buses: sfxBuses, ctx: SFX.ctx }; },
