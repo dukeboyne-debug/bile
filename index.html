@@ -3,12 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<link rel="icon" href="data:,">
-<title>Bile v5.1</title>
+<link rel="icon" type="image/png" sizes="48x48" href="favicon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Bile">
+<meta name="theme-color" content="#120a0a">
+<title>Bile v5.2</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.1 -->
+<!-- Bile v5.2 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -38,7 +45,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.2 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -190,8 +197,22 @@ function edgeDist(px, py) { return coastSD(px, py); }
 function onLand(px, py) { return coastSD(px, py) > 0; }
 function inDeepWater(px, py) { return coastSD(px, py) < -SURF; }
 function inSurf(px, py) { var d = coastSD(px, py); return d <= 0 && d >= -SURF; }
+// v5.2 inland lakes (weird seas). Returns 0 none, 1 shallow, 2 deep.
+function lakeAt(px, py, margin) {
+  var L = map.lakes; if (!L || !L.length) return 0;
+  var res = 0;
+  for (var i = 0; i < L.length; i++) {
+    var l = L[i], dx = px - l.x, dy = py - l.y;
+    var c = Math.cos(-l.rot), sn = Math.sin(-l.rot), lx = (dx * c - dy * sn) / l.ex, ly = dx * sn + dy * c;
+    var d = Math.hypot(lx, ly);
+    if (d < l.deep + (margin || 0)) return 2;
+    if (d < l.r + (margin || 0)) res = 1;
+  }
+  return res;
+}
+function inLake(px, py, margin) { return lakeAt(px, py, margin) > 0; }
 function walkable(px, py, margin) {
-  return coastSD(px, py) > margin + 0.3 && !inPit(px, py, margin) && !inLava(px, py, margin) && !inObs(px, py, margin);
+  return coastSD(px, py) > margin + 0.3 && !inPit(px, py, margin) && !inLava(px, py, margin) && !inObs(px, py, margin) && lakeAt(px, py, margin) < 2;
 }
 
 // region lookup
@@ -352,7 +373,36 @@ var types = islandTypes(sites.length);
   }
   map.hasCavern = sites.some(function (q) { return q.type === 'cavern'; });
   map.hasCastle = sites.some(function (q) { return q.type === 'castle'; });
+  map.weird = weirdKind();
+  // v5.2 weird islands: ONE region (~25-40% of the land) is heavily themed; the rest stays normal
+  map.weirdZone = null;
+  if (map.weird) {
+    var land = [], li;
+    for (li = 0; li < g.nx * g.ny; li++) if (g.sd[li] > 1.0) land.push(li);
+    var frac = 0.26 + ((map.seed >>> 3) % 13) / 100; // 0.26-0.38
+    var bestZ = null;
+    for (var zt = 0; zt < 40 && land.length; zt++) {
+      var ci = land[Math.floor(rnd() * land.length)];
+      var cx = g.x0 + (ci % g.nx) * g.cell, cy = g.y0 + Math.floor(ci / g.nx) * g.cell;
+      if (g.sd[ci] < 6) continue;
+      var ds = [];
+      for (var lj = 0; lj < land.length; lj++) { var lx = g.x0 + (land[lj] % g.nx) * g.cell, ly = g.y0 + Math.floor(land[lj] / g.nx) * g.cell; ds.push(Math.hypot(lx - cx, ly - cy)); }
+      ds.sort(function (a, b) { return a - b; });
+      var R = ds[Math.floor(ds.length * frac)];
+      bestZ = { x: cx, y: cy, r: R, frac: frac };
+      break;
+    }
+    map.weirdZone = bestZ;
+  }
+  if (map.weird === 'maze' && map.weirdZone) {
+    for (var im = 0; im < g.nx * g.ny; im++) {
+      var mx = g.x0 + (im % g.nx) * g.cell, my = g.y0 + Math.floor(im / g.nx) * g.cell;
+      if (g.sd[im] >= 3.2 && inWeirdZone(mx, my)) { g.reg[im] = RT.castle; g.reg2[im] = RT.castle; g.blend[im] = 0; }
+    }
+    map.hasCastle = true;
+  }
 }
+function inWeirdZone(x, y) { var z = map.weirdZone; return !!z && Math.hypot(x - z.x, y - z.y) < z.r; }
 function isOpenType(t) { return t === 'desert' || t === 'tundra' || t === 'plains' || t === 'grass'; }
 function cell0(g) { return g.cell; }
 
@@ -955,11 +1005,42 @@ function buildCastle() {
     shuffle(courtSides);
     for (var cs2 = 0; cs2 < courtSides.length && courtEntr < 3; cs2++) if (!isOpenSide(courtSides[cs2])) { openSide(courtSides[cs2]); courtEntr++; }
   }
+  if (map.weird === 'maze') {
+    // more connected courtyards spread through the giant maze
+    var extraWant = 4, placedC = [];
+    for (var ex = 0; ex < 400 && placedC.length < extraWant; ex++) {
+      var bw2 = rnd() < 0.5 ? 2 : 3, bh2 = rnd() < 0.5 ? 2 : 3;
+      var bi2 = Math.floor(rnd() * (nx - bw2 + 1)), bj2 = Math.floor(rnd() * (ny - bh2 + 1)), allIn = true;
+      for (var qj3 = 0; qj3 < bh2 && allIn; qj3++) for (var qi3 = 0; qi3 < bw2; qi3++) { var idc = at(bi2 + qi3, bj2 + qj3); if (!inC[idc] || court[idc]) { allIn = false; break; } }
+      if (!allIn) continue;
+      var far = true;
+      for (var pc = 0; pc < placedC.length; pc++) if (Math.hypot(placedC[pc][0] - bi2, placedC[pc][1] - bj2) < 3) far = false;
+      if (!far) continue;
+      for (var qj4 = 0; qj4 < bh2; qj4++) for (var qi4 = 0; qi4 < bw2; qi4++) { court[at(bi2 + qi4, bj2 + qj4)] = 1; courtCells++; }
+      placedC.push([bi2, bj2]); hasCourt = true;
+    }
+    for (var jj5 = 0; jj5 < ny; jj5++) for (var ii5 = 0; ii5 < nx; ii5++) {
+      var id5 = at(ii5, jj5); if (!court[id5]) continue;
+      if (ii5 + 1 < nx && court[at(ii5 + 1, jj5)]) openR[id5] = 1;
+      if (jj5 + 1 < ny && court[at(ii5, jj5 + 1)]) openD[id5] = 1;
+    }
+    for (var pc2 = 0; pc2 < placedC.length; pc2++) {
+      var opened = 0;
+      for (var tries = 0; tries < 30 && opened < 2; tries++) {
+        var ci5 = placedC[pc2][0] + Math.floor(rnd() * 2), cj5 = placedC[pc2][1] + Math.floor(rnd() * 2), id6 = at(ci5, cj5);
+        var dir5 = Math.floor(rnd() * 4);
+        if (dir5 === 0 && ci5 + 1 < nx && inC[at(ci5 + 1, cj5)] && !openR[id6]) { openR[id6] = 1; opened++; }
+        else if (dir5 === 1 && ci5 - 1 >= 0 && inC[at(ci5 - 1, cj5)] && !openR[id6 - 1]) { openR[id6 - 1] = 1; opened++; }
+        else if (dir5 === 2 && cj5 + 1 < ny && inC[at(ci5, cj5 + 1)] && !openD[id6]) { openD[id6] = 1; opened++; }
+        else if (dir5 === 3 && cj5 - 1 >= 0 && inC[at(ci5, cj5 - 1)] && !openD[id6 - nx]) { openD[id6 - nx] = 1; opened++; }
+      }
+    }
+  }
   var walls = [];
   function wallV(x, y0, y1) { if (y1 - y0 < 0.05) return; walls.push({ kind: 'wall', x: x, y: (y0 + y1) / 2, hw: (y1 - y0) / 2 + T, hh: T, a: Math.PI / 2, cav: true, castle: true }); }
   function wallH(y, x0, x1) { if (x1 - x0 < 0.05) return; walls.push({ kind: 'wall', x: (x0 + x1) / 2, y: y, hw: (x1 - x0) / 2 + T, hh: T, a: 0, cav: true, castle: true }); }
   // rare tight segment: on ~30% of castles, narrow ONE internal opening to ~1.8 fighter widths
-  var tightWanted = rnd() < map.diff.tight, tightCands = [], tightDone = 0;
+  var tightWanted = map.weird !== 'maze' && rnd() < map.diff.tight, tightCands = [], tightDone = 0;
   var entr = [];
   for (var jj = 0; jj < ny; jj++) for (var ii = 0; ii < nx; ii++) {
     var id2 = at(ii, jj); if (!inC[id2]) continue;
@@ -1034,10 +1115,10 @@ map.diff = islandDiff(run.round);
     var bestPair = null, bestD = -1;
     for (var t = 0; t < 600; t++) {
       var x1 = rr(-map.bx, map.bx), y1 = rr(-map.by, map.by);
-      if (coastSD(x1, y1) < 4 || regionAt(x1, y1) === RT.cavern || regionAt(x1, y1) === RT.castle) continue;
+      if (coastSD(x1, y1) < 4 || regionAt(x1, y1) === RT.cavern || (regionAt(x1, y1) === RT.castle && map.weird !== 'maze')) continue;
       for (var t2 = 0; t2 < 3; t2++) {
         var x2 = rr(-map.bx, map.bx), y2 = rr(-map.by, map.by);
-        if (coastSD(x2, y2) < 4 || regionAt(x2, y2) === RT.cavern || regionAt(x2, y2) === RT.castle) continue;
+        if (coastSD(x2, y2) < 4 || regionAt(x2, y2) === RT.cavern || (regionAt(x2, y2) === RT.castle && map.weird !== 'maze')) continue;
         var d = Math.hypot(x1 - x2, y1 - y2);
         // prefer separation along the long screen axis
         var along = horiz ? Math.abs(x1 - x2) : Math.abs(y1 - y2);
@@ -1089,6 +1170,33 @@ map.diff = islandDiff(run.round);
       } else {
         if (r < 0.05) addCircle('rock', px, py, rr(0.7, 1.6), sp);
       }
+    }
+    map.lakes = [];
+    if (map.weird === 'pits') {
+      // v5.2 weird pits: one region is a dense pit field; addPit keeps spacing, spawn clearance and coast clearance
+      for (var wp = 0; wp < 900; wp++) {
+        var wpx = rr(-map.bx, map.bx), wpy = rr(-map.by, map.by);
+        if (!inWeirdZone(wpx, wpy)) continue;
+        var wrg = regionAt(wpx, wpy);
+        if (wrg === RT.cavern || wrg === RT.castle || wrg === RT.beach) continue;
+        addPit(wpx, wpy, rr(1.2, 2.6), false, sp);
+      }
+    }
+    if (map.weird === 'seas') {
+      // v5.2 weird seas: one large inland sea in one region; outer band is shallow (wade, slow), inner part is deep (drowns)
+      var wantL = 1, zz = map.weirdZone;
+      for (var wl = 0; wl < 700 && zz && map.lakes.length < wantL; wl++) {
+        var lr2 = Math.min(13, Math.max(7, zz.r * 0.62)) * (wl < 300 ? 1 : wl < 550 ? 0.8 : 0.62), lx2 = zz.x + rr(-3, 3) * (wl < 300 ? 1 : 2.5), ly2 = zz.y + rr(-3, 3) * (wl < 300 ? 1 : 2.5);
+        if (coastSD(lx2, ly2) < lr2 + 4) continue;
+        if (!clearOfSpawns(lx2, ly2, lr2, sp, 7)) continue;
+        var clashL = false;
+        for (var ql = 0; ql < map.lakes.length; ql++) if (Math.hypot(lx2 - map.lakes[ql].x, ly2 - map.lakes[ql].y) < lr2 + map.lakes[ql].r + 7) clashL = true;
+        if (clashL) continue;
+        map.lakes.push({ x: lx2, y: ly2, r: lr2, deep: lr2 - 2.8, ex: rr(1, 1.35), rot: rnd() * Math.PI });
+      }
+      map.obs = map.obs.filter(function (o) { return !inLake(o.x, o.y, obsRadius(o) + 0.5); });
+      map.pits = map.pits.filter(function (pt) { return !inLake(pt.x, pt.y, pt.r + 0.5); });
+      buildObsHash();
     }
     // lava: occasional, only inside the pit-field zone
     map.hasLava = false;
@@ -1157,7 +1265,10 @@ function addPit(x, y, rad, lava, sp) {
 // ---------- hidden discs ----------
 function placeDiscs() {
   map.discs = [];
-  var n = 2 + Math.floor(rnd() * 3);
+  // v5.2: normally 1-2 discs per island; a weird 'discs' island adds a cluster in one region
+  var n = rnd() < 0.5 ? 1 : 2;
+  var cluster = weirdKind() === 'discs' && map.weirdZone ? 5 + Math.floor(rnd() * 3) : 0;
+  if (weirdKind() === 'seas' && n < 1) n = 1;
   var cands = [];
   for (var t = 0; t < 900; t++) {
     var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
@@ -1177,9 +1288,22 @@ function placeDiscs() {
   cands.sort(function (a, b) { return b.score - a.score; });
   for (var i = 0; i < cands.length && map.discs.length < n; i++) {
     var c = cands[i], ok = true;
+    if (cluster && inWeirdZone(c.x, c.y)) continue;
     for (var j = 0; j < map.discs.length; j++) if (Math.hypot(c.x - map.discs[j].x, c.y - map.discs[j].y) < 14) ok = false;
     if (ok && !reachablePoint(map.reach, c, 1.05)) ok = false;
     if (ok) map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, col: PORTAL_COLS[map.discs.length % PORTAL_COLS.length], portal: null });
+  }
+  if (cluster) {
+    var placedC = 0;
+    var cc = cands.filter(function (q) { return inWeirdZone(q.x, q.y); });
+    for (var ci2 = 0; ci2 < cc.length && placedC < cluster; ci2++) {
+      var c2 = cc[ci2], ok2 = true;
+      for (var j2 = 0; j2 < map.discs.length; j2++) if (Math.hypot(c2.x - map.discs[j2].x, c2.y - map.discs[j2].y) < 4.5) ok2 = false;
+      if (ok2) { map.discs.push({ x: c2.x, y: c2.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, col: PORTAL_COLS[map.discs.length % PORTAL_COLS.length], portal: null }); placedC++; }
+    }
+  }
+  if (weirdKind() === 'seas' && !map.discs.length) {
+    for (var si = 0; si < cands.length; si++) if (lakeAt(cands[si].x, cands[si].y, 1) === 0) { map.discs.push({ x: cands[si].x, y: cands[si].y, vx: 0, vy: 0, rider: null, r: 1.25, id: 0, col: PORTAL_COLS[0], portal: null }); break; }
   }
 }
 
@@ -1287,6 +1411,17 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   for (var gy = -map.by; gy < map.by; gy += 1.5) { if (gy < by0 - 1 || gy > by1 + 1) continue; t.moveTo(-map.bx, gy); t.lineTo(map.bx, gy); }
   t.stroke();
   t.restore();
+  // v5.2 inland lakes
+  if (map.lakes) for (var li2 = 0; li2 < map.lakes.length; li2++) {
+    var lk2 = map.lakes[li2];
+    if (offTile(lk2.x, lk2.y, lk2.r * 1.5 + 1)) continue;
+    t.save(); t.translate(lk2.x, lk2.y); t.rotate(lk2.rot); t.scale(lk2.ex, 1);
+    t.beginPath(); t.arc(0, 0, lk2.r, 0, Math.PI * 2); t.fillStyle = '#5a96a4'; t.fill();
+    t.beginPath(); t.arc(0, 0, lk2.r - 1.2, 0, Math.PI * 2); t.fillStyle = '#3f7a8c'; t.fill();
+    t.beginPath(); t.arc(0, 0, lk2.deep, 0, Math.PI * 2); t.fillStyle = '#1b4558'; t.fill();
+    t.beginPath(); t.arc(0, 0, lk2.deep * 0.7, 0, Math.PI * 2); t.fillStyle = '#123040'; t.fill();
+    t.restore();
+  }
   // pits and lava
   for (var pi = 0; pi < map.pits.length; pi++) {
     var pt = map.pits[pi];
@@ -1476,7 +1611,7 @@ function makeFighter(sp, face, isAI, wkey) {
     ai: isAI ? { thinkT: 0, mvx: 0, mvy: 0, circleDir: rnd() < 0.5 ? 1 : -1, circleT: rr(1, 2.5), phase: 'idle', phaseT: 0, side: 1, guardT: 0, retreatT: 0, coolT: rr(0.3, 0.8), seenSwing: 0, stuckT: 0, lastX: sp.x, lastY: sp.y, avoidSide: 1, flee: false, discGoal: null, discT: 0, discPlan: 0 } : null
   };
   nf.flyT = 0; nf.shAsideT = 0; nf.shieldBroken = false; nf.tough = 0; nf.wounds = 0; nf.dripT = 0; nf.pickCd = 0; nf.lastBy = null; nf.lastByT = -99;
-  makeWeapon(nf, wkey || (isAI ? 'axe' : WEAPON_PICK));
+  makeWeapon(nf, wkey || (isAI ? 'axe' : (run.carry || WEAPON_PICK)));
   return nf;
 }
 
@@ -1562,9 +1697,9 @@ function bindBtn(id, fn) {
   b.addEventListener('pointerdown', function (e) { e.preventDefault(); e.stopPropagation(); fn(); });
   b.addEventListener('click', function (e) { e.preventDefault(); });
 }
-function resetRun() { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; run.round = 1; boot(randomSeed()); }
+function resetRun() { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; run.round = 1; run.carry = null; boot(randomSeed()); }
 bindBtn('reset', resetRun);
-bindBtn('newmap', function () { if (round.over) nextRound(); else boot(randomSeed()); });
+bindBtn('newmap', function () { if (round.over) nextRound(); else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } });
 function nextRound() { run.round = round.next || run.round; boot(randomSeed()); }
 
 function stickVec(st) {
@@ -1616,7 +1751,7 @@ function dismount(f, thrown) {
   checkHazards(f);
 }
 function hazardAt(x, y) {
-  if (inDeepWater(x, y)) return 'water';
+  if (inDeepWater(x, y) || lakeAt(x, y, -0.15) === 2) return 'water';
   if (inLava(x, y, -0.15)) return 'lava';
   if (inPit(x, y, -0.15)) return 'pit';
   return null;
@@ -1703,7 +1838,7 @@ function pollGamepad() {
   if (dis && !gp.prevDis) requestDismount(P);
   gp.prevDis = dis;
   var nm = btn(9); // Options / Start
-  if (nm && !gp.prevNew) { if (round.over) nextRound(); else boot(randomSeed()); }
+  if (nm && !gp.prevNew) { if (round.over) nextRound(); else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } }
   var go = btn(0); // Cross continues from the end screen
   if (go && !gp.prevGo && round.over && round.t > 0.8) nextRound();
   gp.prevGo = go;
@@ -1785,6 +1920,14 @@ function soloAxis(p, pl, a, size, z) {
 function camGoal() {
   if (!P.look) updateLook(P, 0);
   if (!A.look) updateLook(A, 0);
+  // v5.2: an unseen, off-screen focus enemy doesn't pull the camera; frame the player instead
+  var A0 = A, hideA = foes.length > 0 && !A.spotted && alive(A) && dist2(A, P) > 12 && !onScreenPt(A.x, A.y);
+  if (hideA) A = P;
+  var g0 = camGoalInner();
+  A = A0;
+  return g0;
+}
+function camGoalInner() {
   var cs = camScale();
   var zMax = S0 * 1.2 * cs, zMin = Math.min(zoomFloor(), zMax);
   var lk = 1 - 0.8 * (cam.duel || 0); // look-ahead shrinks in a standoff
@@ -2757,7 +2900,7 @@ function stepFighter(f, dt) {
     f.x = d.x; f.y = d.y; f.vx = d.vx; f.vy = d.vy;
     var v = dv;
   } else {
-    var surf = inSurf(f.x, f.y);
+    var surf = inSurf(f.x, f.y) || lakeAt(f.x, f.y, 0) === 1;
     if (surf) { ACC *= 0.5; MAXV *= 0.5; }
     var icy = !surf && regionAt(f.x, f.y) === RT.tundra;
     if (icy) FR = 3.0; // tundra: a bit more slide
@@ -2798,7 +2941,7 @@ function stepFighter(f, dt) {
 }
 
 // AI may wade into the surf but not into deep water
-function aiSafeSpot(x, y) { return coastSD(x, y) > -SURF * 0.6 && !inPit(x, y, 0.1) && !inLava(x, y, 0.1) && !inObs(x, y, 0.1); }
+function aiSafeSpot(x, y) { return coastSD(x, y) > -SURF * 0.6 && lakeAt(x, y, 0.1) < 2 && !inPit(x, y, 0.1) && !inLava(x, y, 0.1) && !inObs(x, y, 0.1); }
 // AI won't walk into a pit or off the edge on its own; knockback (knockT) can still send it in
 function keepAISafe(f, ox, oy) {
   if (!f.isAI || f.knockT > 0 || f.falling || f.disc) return;
@@ -2854,7 +2997,11 @@ function endRound(winner, text) {
   round.over = true; round.t = 0; round.winner = winner; round.text = text;
   if (winner === 'p') score.p++; else if (winner === 'a') score.a++;
   round.next = winner === 'p' ? run.round + 1 : winner === 'ep' ? run.round : 1;
+  // v5.2: keep the held weapon on a win or escape; death goes back to the axe (or ?weapon=)
+  run.carry = (winner === 'p' || winner === 'ep') ? P.wpn.key : null;
+  round.newBest = false;
   if (winner === 'p' || winner === 'ep') saveBest(round.next);
+  else if (run.round > run.best) { round.newBest = true; saveBest(run.round); }
 }
 
 function update(dt) {
@@ -3154,17 +3301,76 @@ function aiBlockerToward(f, goal) {
   return best;
 }
 
+// v5.2 AI chop rules: chop only when a real target (enemy, disc, portal) is blocked by a destructible
+// directly on the way AND going around is much longer. Attempts are capped, with a cooldown; weak choppers
+// (sickle, daggers, flail) strongly prefer going around; any enemy within engagement range interrupts.
+var CHOP_ATTEMPT_MAX = 4, CHOP_COOLDOWN = 6, CHOP_ENGAGE = 7;
+var WEAK_CHOP = { sickle: 1, daggers: 1, flail: 1 };
+function chopTargetOk(f, goal) {
+  var ai = f.ai;
+  if (!goal) return false;
+  if (goal === ai.tgt && goal.alive !== undefined) return true;      // an enemy fighter
+  if (goal === ai.discGoal) return true;                             // a disc
+  if (goal.open !== undefined && goal.disc !== undefined) return true; // a portal
+  return false;
+}
+function pathLen(path, f) {
+  if (!path || !path.length) return Infinity;
+  var L = 0, px = f.x, py = f.y;
+  for (var i = 0; i < path.length; i++) { L += Math.hypot(path[i].x - px, path[i].y - py); px = path[i].x; py = path[i].y; }
+  return L;
+}
+function enemyEngaged(f) {
+  for (var i = 0; i < all.length; i++) {
+    var o = all[i];
+    if (o === f || !alive(o)) continue;
+    if (dist2(o, f) < CHOP_ENGAGE) return true;
+  }
+  return false;
+}
+function chopAroundWorthIt(f, goal) {
+  var straight = Math.hypot(goal.x - f.x, goal.y - f.y);
+  var path = (f.ai.path && f.ai.pathGoal === goal) ? f.ai.path : findPath(f, goal);
+  var L = pathLen(path, f);
+  if (L === Infinity) return true; // no way around at all
+  var weak = !!WEAK_CHOP[f.wpn.key];
+  return L > straight * (weak ? 3.0 : 1.8) + (weak ? 12 : 4);
+}
+function stopChop(ai, cooldown) {
+  ai.chop = null; ai.chopAge = 0; ai.chopStroke = null;
+  if (cooldown) ai.chopCool = CHOP_COOLDOWN;
+}
 function aiChopUpdate(f, goal, dt) {
   var ai = f.ai;
-  if (!f.armR || f.disc || f.stunT > 0) { ai.chopT = 0; ai.chop = null; return false; }
-  // progress tracking toward the current goal
+  if (ai.chopCool > 0) ai.chopCool -= dt;
+  if (!f.armR || f.disc || f.stunT > 0) { stopChop(ai, false); ai.progT = 0; return false; }
   var gd = Math.hypot(goal.x - f.x, goal.y - f.y);
-  if (ai.progGoal !== goal || ai.bestG === undefined || gd < ai.bestG - 0.8) { ai.bestG = gd; ai.progT = 0; ai.progGoal = goal; }
-  else ai.progT = (ai.progT || 0) + dt;
-  if (ai.chop && (!isDestructible(ai.chop) || Math.hypot(ai.chop.x - f.x, ai.chop.y - f.y) > obsRadius(ai.chop) + 4.5)) { ai.chop = null; ai.progT = 0; ai.bestG = gd; }
-  if (!ai.chop && gd > 3 && (ai.progT > 1.5 || (!ai.path && gd > 5.5 && ai.progT > 0.9))) {
+  var real = chopTargetOk(f, goal);
+  // stuck detector: only while pursuing a real target that is not already close (not circling, idle or wandering)
+  var moved = ai.lastPX === undefined ? 1 : Math.hypot(f.x - ai.lastPX, f.y - ai.lastPY);
+  ai.lastPX = f.x; ai.lastPY = f.y;
+  if (!real || gd < 6) ai.progT = 0;
+  else if (ai.progGoal !== goal || ai.bestG === undefined || gd < ai.bestG - 0.8) { ai.bestG = gd; ai.progT = 0; ai.progGoal = goal; }
+  else if (moved < 0.02 * dt * 60 || ai.progT > 0) ai.progT = (ai.progT || 0) + dt; // not closing in
+  if (ai.chop && (!isDestructible(ai.chop) || Math.hypot(ai.chop.x - f.x, ai.chop.y - f.y) > obsRadius(ai.chop) + 4.5)) stopChop(ai, false);
+  if (ai.chop) {
+    ai.chopAge = (ai.chopAge || 0) + dt;
+    if (!real || enemyEngaged(f) || ai.chopAge > CHOP_ATTEMPT_MAX) { stopChop(ai, true); ai.progT = 0; ai.bestG = gd; return false; }
+  }
+  if (!ai.chop && real && gd > 5 && !(ai.chopCool > 0) && ai.progT > 1.5 && !enemyEngaged(f)) {
     ai.chopScan = (ai.chopScan || 0) - dt;
-    if (ai.chopScan <= 0) { ai.chopScan = 0.4; ai.chop = aiBlockerToward(f, goal); }
+    if (ai.chopScan <= 0) {
+      ai.chopScan = 0.6;
+      var blk = aiBlockerToward(f, goal);
+      // the blocker must sit directly on the straight line to the target
+      if (blk) {
+        var c0 = obsClosest(blk, f.x, f.y);
+        var seg = distToSeg(blk.x, blk.y, f.x, f.y, goal.x, goal.y);
+        if (blk.kind !== 'wall' && seg > obsRadius(blk) + 1.2) blk = null;
+      }
+      if (blk && chopAroundWorthIt(f, goal)) { ai.chop = blk; ai.chopAge = 0; }
+      else if (blk) { ai.progT = 0; ai.chopCool = 2; } // way around is fine: reroute
+    }
   }
   if (!ai.chop) return false;
   var o = ai.chop, c = obsClosest(o, f.x, f.y);
@@ -3291,6 +3497,15 @@ function drawFighter(f) {
     ctx.globalAlpha = 0.35;
     circle(f.x + _hp.x + Math.cos(f.axeT) * gl, f.y + _hp.y + Math.sin(f.axeT) * gl, 0.28, null, f.wpn.desync > 0.5 ? '#ff6040' : '#f0e8d0', 1.5 / cam.zoom);
     ctx.globalAlpha = 1;
+  }
+  if (!f.isAI) {
+    var HR = HEROES[f.hero || 0], a0 = ctx.globalAlpha;
+    suit = HR.suit; sleeve = HR.sleeve;
+    // hero glow + bright ring so the player reads instantly in a crowd
+    ctx.globalAlpha = a0 * 0.3 * (0.8 + 0.2 * Math.sin(simTime * 3));
+    circle(f.x, f.y, 1.75, 'rgba(' + HR.glow + ',0.6)');
+    ctx.globalAlpha = a0;
+    circle(f.x, f.y, 1.32, null, HR.trim, 2.5 / cam.zoom);
   }
   drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head });
   if (f.armL) drawArm(f, f.ikL, skin, sleeve);
@@ -3469,9 +3684,10 @@ function draw() {
   if (round.over) drawRoundOver();
 }
 
-function drawArrow() { for (var i = 0; i < foes.length; i++) if (!foes[i].escaped && (foes[i].alive || foes.length === 1)) drawArrowFor(foes[i]); }
+function drawArrow() { for (var i = 0; i < foes.length; i++) if (foes[i].spotted && !foes[i].escaped && (foes[i].alive || foes.length === 1)) drawArrowFor(foes[i]); }
 function drawArrowFor(A) {
   if (!A.alive && !A.falling) return;
+  if (!(A.arrowA > 0.03)) return;
   var s = w2s(A.x, A.y);
   var m = 26;
   var off = s.x < m || s.x > W - m || s.y < m || s.y > H - m;
@@ -3483,7 +3699,7 @@ function drawArrowFor(A) {
   // keep clear of top buttons
   var ang = Math.atan2(dy, dx);
   ctx.save(); ctx.translate(ax, ay); ctx.rotate(ang);
-  ctx.globalAlpha = 0.85;
+  ctx.globalAlpha = 0.85 * clamp(A.arrowA, 0, 1);
   ctx.fillStyle = A.arrow || '#8fa3b8'; ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, -11); ctx.lineTo(-5, 0); ctx.lineTo(-10, 11); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.restore(); ctx.globalAlpha = 1;
@@ -3545,7 +3761,7 @@ function drawControls() {
   }
   if (useTouch || sticks.L !== null || sticks.R !== null) {
     drawStick(leftHome, sticks.L, P.disc ? 'STEER' : 'MOVE');
-    drawStick(rightHome, sticks.R, shieldMode ? 'SHIELD' : (P.wpn.key === 'zweihander' ? 'SWORD' : P.wpn.def.name));
+    drawStick(rightHome, sticks.R, shieldMode ? 'SHIELD' : 'AIM');
   }
   var b = shieldBtn;
   ctx.globalAlpha = 0.9;
@@ -3590,20 +3806,30 @@ function drawHud() {
   ctx.font = '11px sans-serif';
   var yy = y + 61;
   function line(t) { ctx.strokeText(t, x, yy); ctx.fillText(t, x, yy); yy += 14; }
-  line(P.wpn.def.name + (P.wpn.def.hands === 2 && !P.armL ? ' (weak: one arm)' : '') + (run.best > 1 ? '   best: round ' + run.best : ''));
+  var wl = (P.wpn.def.hands === 2 && !P.armL ? 'Weak: one arm' : '') + (run.best > 1 ? (P.wpn.def.hands === 2 && !P.armL ? '   ' : '') + 'Best: round ' + run.best : '');
+  if (wl) line(wl);
   var lp = lostList(P), la = A.alive ? lostList(A) : '';
   if (lp) line('You lost: ' + lp);
   if (la) line('Foe lost: ' + la);
   if (P.disc) { ctx.fillStyle = TIERS[P.disc.tier || 0].col; line(TIERS[P.disc.tier || 0].name + ' disc: ' + (gp.connected ? 'R1' : 'DISC button') + ' to hop off'); }
 // seed small bottom-left
-  ctx.globalAlpha = 0.6;
-  ctx.fillStyle = '#e8dcc0'; ctx.font = '10px sans-serif';
-  ctx.textAlign = 'center'; ctx.fillText('Bile v5.1 · seed ' + map.seed + (WEAPON_PICK !== 'axe' ? ' · ' + WEAPON_PICK : ''), W / 2, H - 6); ctx.textAlign = 'left';
-  ctx.globalAlpha = 1;
+  // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
+  (function () {
+    var vt = 'Bile v5.2 · seed ' + map.seed + (WEAPON_PICK !== 'axe' ? ' · ' + WEAPON_PICK : '');
+    ctx.font = 'bold 15px sans-serif';
+    var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
+    ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(px0, py0, pw, ph, ph / 2); else ctx.rect(px0, py0, pw, ph);
+    ctx.fill();
+    ctx.globalAlpha = 1; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(vt, W / 2, py0 + ph / 2 + 1);
+    ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  })();
   if (!useTouch && !(window.matchMedia && matchMedia('(pointer: coarse)').matches)) {
     ctx.globalAlpha = 0.7;
     ctx.textAlign = 'center';
-    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash · E / Space = hop off disc', W / 2, H - 20);
+    ctx.fillText('WASD move · mouse aims axe · Shift / right mouse = shield · quick shield tap = bash · E / Space = hop off disc', W / 2, H - 36);
     ctx.textAlign = 'left';
     ctx.globalAlpha = 1;
   }
@@ -3617,10 +3843,17 @@ function drawRoundOver() {
   ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.1) + 'px sans-serif';
   ctx.fillText(round.text, W / 2, H / 2 - 30, W - 20);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 17px sans-serif';
-  var nn = Math.min(MAX_FOES, round.next);
-  ctx.fillText(won ? 'Next: round ' + round.next + ' - ' + nn + ' enemies' + (round.next > MAX_FOES ? ' (tougher)' : '') : esc ? 'Fully healed. Round ' + round.next + ' kept.' : 'You reached round ' + run.round, W / 2, H / 2 + 4, W - 20);
+  var nn = foeCount(round.next);
+  ctx.fillText(won ? 'Next: round ' + round.next + ' - ' + nn + ' enemies' + (foeTough(round.next) > 0 ? ' (tougher)' : '') : esc ? 'Fully healed. Round ' + round.next + ' kept.' : 'You reached round ' + run.round, W / 2, H / 2 + 4, W - 20);
   ctx.font = '13px sans-serif'; ctx.globalAlpha = 0.85;
   ctx.fillText('Best: round ' + Math.max(run.best, run.round), W / 2, H / 2 + 26);
+  if (round.newBest && !won && !esc) {
+    ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(round.t * 4));
+    ctx.fillStyle = '#ffd23a'; ctx.font = 'bold 20px sans-serif';
+    ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.8)'; ctx.lineJoin = 'round';
+    ctx.strokeText('NEW BEST: Round ' + run.round, W / 2, H / 2 - 30 - Math.round(Math.min(W, H) * 0.1) - 14);
+    ctx.fillText('NEW BEST: Round ' + run.round, W / 2, H / 2 - 30 - Math.round(Math.min(W, H) * 0.1) - 14);
+  }
   if (round.t > 0.8) {
     var bw = 170, bh = 40, by = H / 2 + 44;
     ctx.globalAlpha = 1; ctx.fillStyle = '#3a2e24'; ctx.fillRect(W / 2 - bw / 2, by, bw, bh);
@@ -3913,8 +4146,9 @@ function sndWatch(dt) {
 
 
 // ================= v5.1 =================
-var MAX_FOES = 6;
-var run = { round: 1, best: 1 };
+// v5.2: enemy count follows a slow-then-steep curve; MAX_FOES is the performance cap (see foeCurve)
+var MAX_FOES = 12;
+var run = { round: 1, best: 1, carry: null };
 try { run.best = Math.max(1, parseInt(localStorage.getItem('bileBest') || '1', 10) || 1); } catch (e) {}
 (function () { var m = /[?&]round=(\d+)/.exec(location.search); if (m) run.round = clamp(parseInt(m[1], 10), 1, 30); })();
 function saveBest(r) { if (r > run.best) { run.best = r; try { localStorage.setItem('bileBest', String(r)); } catch (e) {} } }
@@ -3960,28 +4194,57 @@ function islandTypes(n) {
 }
 
 // ---------- disc tiers and pickups ----------
+// v5.2: rare weird islands (~1 in 9 from round 4, one themed region). Debug: ?weird=discs|lances|weapon forces one.
+var WEIRD_KINDS = ['discs', 'lances', 'weapon', 'pits', 'maze', 'seas'];
+var WEIRD_PARAM = (function () { var m = /[?&]weird=(discs|lances|weapon|pits|maze|seas)/i.exec(location.search); return m ? m[1].toLowerCase() : null; })();
+var weirdCache = { seed: null, round: null, kind: null };
+function weirdKind() {
+  if (WEIRD_PARAM) return WEIRD_PARAM;
+  if (!map || run.round < 4) return null;
+  if (weirdCache.seed === map.seed && weirdCache.round === run.round) return weirdCache.kind;
+  // separate deterministic hash so the island layout itself is unchanged
+  var h = ((map.seed >>> 0) ^ Math.imul(run.round, 2654435761)) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 2246822519) >>> 0; h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0; h = (h ^ (h >>> 16)) >>> 0;
+  var kind = null;
+  if (h % 9 === 0) kind = WEIRD_KINDS[Math.floor(h / 12) % WEIRD_KINDS.length];
+  weirdCache = { seed: map.seed, round: run.round, kind: kind };
+  return kind;
+}
 var TIERS = [
   { name: 'Blue', speed: 1, acc: 1, grip: 1, col: '#6fd8ff', rgb: '100,215,255', fill: 'rgba(40,70,90,0.55)' },
-  { name: 'Yellow', speed: 1.35, acc: 1.35, grip: 0.9, col: '#ffd83a', rgb: '255,216,58', fill: 'rgba(110,90,20,0.6)' },
-  { name: 'Red turbo', speed: 1.8, acc: 1.4, grip: 0.6, col: '#ff3b30', rgb: '255,59,48', fill: 'rgba(120,25,20,0.65)' }
+  { name: 'Yellow', speed: 1.12, acc: 1.12, grip: 0.9, col: '#ffd83a', rgb: '255,216,58', fill: 'rgba(110,90,20,0.6)' },
+  { name: 'Red turbo', speed: 1.25, acc: 1.25, grip: 0.6, col: '#ff3b30', rgb: '255,59,48', fill: 'rgba(120,25,20,0.65)' }
 ];
-var PICK_W = { sword: 4, daggers: 3.6, sickle: 3.4, flail: 3.2, axe: 0.5, zweihander: 0.9, lance: 0.7, maul: 0.9 };
+var PICK_W = { sword: 4, daggers: 3.6, sickle: 3.4, flail: 3.2, axe: 0.5, zweihander: 0.6, lance: 0.45, maul: 0.6 };
 var RARE = { zweihander: 1, lance: 1, maul: 1 };
 function pickKey(skip, rareOnly) {
   var tot = 0, k, list = [];
   var ws = [];
-  for (k in PICK_W) { if (k === WEAPON_PICK || (rareOnly && !RARE[k])) continue; var dup = skip.indexOf(k) >= 0; if (dup && RARE[k]) continue; var wt = PICK_W[k] * (dup ? 0.3 : 1); list.push(k); ws.push(wt); tot += wt; }
+  for (k in PICK_W) { if (k === (run.carry || WEAPON_PICK) || (rareOnly && !RARE[k]) || !weaponAllowed(k, run.round)) continue; var dup = skip.indexOf(k) >= 0; if (dup && RARE[k]) continue; var wt = PICK_W[k] * (dup ? 0.3 : 1); list.push(k); ws.push(wt); tot += wt; }
   var r = rnd() * tot;
   for (var i = 0; i < list.length; i++) { r -= ws[i]; if (r <= 0) return list[i]; }
   return list[0] || 'sword';
 }
 function placeV51() {
   var ds = map.discs, yellows = 0;
-  for (var i = 0; i < ds.length; i++) { ds[i].tier = 0; if (i > 0 && yellows < 2 && rnd() < 0.3) { ds[i].tier = 1; yellows++; } }
-  if (ds.length && rnd() < 0.25) ds[0].tier = 2; // first disc is the best hidden
+  // v5.2: yellow rare, red very rare (per island)
+  for (var i0 = 0; i0 < ds.length; i0++) ds[i0].tier = 0;
+  var tr = rnd();
+  if (ds.length && tr < 0.04) ds[Math.floor(rnd() * ds.length)].tier = 2;
+  else if (ds.length && tr < 0.16) ds[Math.floor(rnd() * ds.length)].tier = 1;
   for (var j = 0; j < ds.length; j++) { ds[j].col = TIERS[ds[j].tier].col; if (ds[j].portal) ds[j].portal.col = ds[j].col; }
   map.picks = [];
-  var n = 3 + Math.floor(rnd() * 3) + (run.round >= 4 ? 1 : 0), cands = [], used = [], keys = [WEAPON_PICK];
+  map.weird = weirdKind();
+  if (run.round < 3 && !map.weird) return; // v5.2: rounds 1-2 are axe-only, no weapon pickups
+  // v5.2: weapon pickups are rare: ~45% none, ~42% one, ~13% two
+  var pr = rnd(), n = pr < 0.45 ? 0 : pr < 0.87 ? 1 : 2, cands = [], used = [], keys = [run.carry || WEAPON_PICK];
+  var wk = map.weird, oddKey = null;
+  var field = (wk === 'lances' || wk === 'weapon') && map.weirdZone;
+  if (run.round < 3) n = 0;
+  if (wk === 'weapon') {
+    var odd = ['flail', 'sickle', 'daggers', 'maul', 'zweihander', 'lance'];
+    oddKey = odd[Math.floor(rnd() * odd.length)];
+  }
   for (var t = 0; t < 500; t++) {
     var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
     if (!walkable(x, y, 1.3) || !reachablePoint(map.reach, { x: x, y: y }, FIGHT_R)) continue;
@@ -3997,14 +4260,26 @@ function placeV51() {
       var cc = cands[ci], ok = true;
       for (var m = 0; m < map.picks.length; m++) if (dist2(cc, map.picks[m]) < 13) { ok = false; break; }
       if (!ok) continue;
+      if (field && inWeirdZone(cc.x, cc.y)) continue;
       var sc = cc.s + (used.indexOf(cc.rg) < 0 ? 4 : 0);
       if (p === 0) sc += clamp(30 - dist2(cc, map.spawns[0]), 0, 20) * 0.3; // one within reach of the start
       if (sc > bs) { bs = sc; best = cc; }
     }
     if (!best) break;
-    var key = pickKey(keys, p === n - 1 && !keys.some(function (k2) { return RARE[k2] && k2 !== WEAPON_PICK; }) && rnd() < 0.5);
+    var key = pickKey(keys, false);
     keys.push(key); used.push(best.rg);
     map.picks.push({ x: best.x, y: best.y, key: key, a: rnd() * 6.28, lock: null });
+  }
+  if (field) {
+    // themed field inside the weird region only
+    var fn = wk === 'lances' ? 6 + Math.floor(rnd() * 3) : 4 + Math.floor(rnd() * 2), fkey = wk === 'lances' ? 'lance' : oddKey, fp = 0;
+    var fc = cands.filter(function (q) { return inWeirdZone(q.x, q.y); });
+    for (var fi = 0; fi < fc.length && fp < fn; fi++) {
+      var fq = fc[fi], fok = true;
+      for (var fm = 0; fm < map.picks.length; fm++) if (dist2(fq, map.picks[fm]) < 4.2) { fok = false; break; }
+      if (!fok) continue;
+      map.picks.push({ x: fq.x, y: fq.y, key: fkey, a: rnd() * 6.28, lock: null }); fp++;
+    }
   }
 }
 function dropPick(x, y, key, by) {
@@ -4034,7 +4309,7 @@ function checkPicks(f) {
     dropPick(pk.x, pk.y, old, f);
     f.pickCd = 0.6;
     if (f.isAI) { stats.aiPickups++; f.ai.swapped = true; }
-    else { stats.pickups++; say(WEAPONS[pk.key].name + (WEAPONS[pk.key].hands === 2 && !f.armL ? ' (ONE ARM: WEAK)' : ''), 1.6); SND.pickup(); }
+    else { stats.pickups++; if (WEAPONS[pk.key].hands === 2 && !f.armL) say('ONE ARM: WEAK', 1.6); SND.pickup(); }
     return;
   }
 }
@@ -4042,20 +4317,15 @@ function drawPips(id, r, col, s) {
   for (var i = 0; i <= id; i++) { var a = -Math.PI / 2 + (i - id / 2) * 0.5; circle(Math.cos(a) * r, Math.sin(a) * r, s, col, '#111', 1 / cam.zoom); }
 }
 function drawPick(pk) {
-  var D = WEAPONS[pk.key], col = RARE[pk.key] ? '#ffb340' : '#e8e0c8', pulse = 0.7 + 0.3 * Math.sin(simTime * 3 + pk.x);
-  ctx.globalAlpha = 0.22 * pulse; circle(pk.x, pk.y, 1.6, col); ctx.globalAlpha = 1;
-  circle(pk.x, pk.y, 1.2, 'rgba(25,20,15,0.6)', col, 2 / cam.zoom);
+  // v5.2: pickups are just the weapon shape on the ground, no name and no rarity ring; a faint glint now and then
+  var D = WEAPONS[pk.key], gl = Math.pow(Math.max(0, Math.sin(simTime * 1.3 + pk.x * 2.7)), 14);
+  circle(pk.x, pk.y, 1.2, 'rgba(25,20,15,0.45)', 'rgba(232,224,200,0.28)', 1.5 / cam.zoom);
   var len = D.len - D.butt, sc = Math.min(1.3, 2.3 / len), mid = (D.len + D.butt) / 2 * sc;
   var cx = Math.cos(pk.a), cy = Math.sin(pk.a);
   if (D.twin) { drawShape(pk.key, pk.x - cx * mid - cy * 0.35, pk.y - cy * mid + cx * 0.35, pk.a, false, sc); drawShape(pk.key, pk.x - cx * mid + cy * 0.35, pk.y - cy * mid - cx * 0.35, pk.a, false, sc); }
   else if (D.chain) { drawShape(pk.key, pk.x - cx, pk.y - cy, pk.a, false, 1); seg(pk.x - cx * 0.1, pk.y - cy * 0.1, pk.x + cx * 0.6, pk.y + cy * 0.6, '#9a9a92', 0.1); circle(pk.x + cx * 0.7, pk.y + cy * 0.7, 0.36, '#55585c', '#1a1a1a', 2 / cam.zoom); }
   else drawShape(pk.key, pk.x - cx * mid, pk.y - cy * mid, pk.a, false, sc);
-  if (!pk.lock && dist2(pk, P) < 9) {
-    ctx.font = 'bold ' + (11 / cam.zoom).toFixed(3) + 'px sans-serif'; ctx.textAlign = 'center';
-    ctx.lineWidth = 3 / cam.zoom; ctx.strokeStyle = 'rgba(0,0,0,0.75)'; ctx.lineJoin = 'round';
-    ctx.strokeText(D.name, pk.x, pk.y - 1.6); ctx.fillStyle = col; ctx.fillText(D.name, pk.x, pk.y - 1.6);
-    ctx.textAlign = 'left';
-  }
+  if (gl > 0.02) { ctx.globalAlpha = 0.8 * gl; circle(pk.x + 0.5, pk.y - 0.5, 0.16 + 0.1 * gl, '#fffbe8'); ctx.globalAlpha = 1; }
 }
 function drawNewShape(key, D, steel, lw, hot) {
   if (key === 'maul') {
@@ -4255,22 +4525,51 @@ function hookCheck(att, def) {
 }
 
 // ---------- survival ----------
-var SUITS = [['#4d5560', '#6c7684', '#8fa3b8'], ['#5a3a5e', '#7d5682', '#c08ac8'], ['#2f5a55', '#4a8078', '#6fc8b8'], ['#5e5a2a', '#857f45', '#d0c860'], ['#3a4470', '#56629a', '#8098f0'], ['#6a3a3a', '#905656', '#e08080']];
+// v5.2: AI fighters are muted, generic colorways (suit, sleeve, off-screen arrow); small variations, all dull
+var SUITS = [
+  ['#5a564e', '#6b675e', '#8d887c'], // gray-brown
+  ['#565a48', '#676b57', '#888c74'], // olive
+  ['#4e555c', '#5f676e', '#7f878e'], // slate
+  ['#5e564a', '#6f6659', '#908676'], // khaki-brown
+  ['#4f5652', '#606864', '#808884'], // gray-green
+  ['#585350', '#696360', '#898380'], // warm gray
+  ['#52564f', '#63675f', '#83877f'], // stone
+  ['#5b5746', '#6c6855', '#8c8872']  // drab olive
+];
+// v5.2: human players are bright heroes. Index 0 is the local player; the rest are reserved for future multiplayer heroes.
+var HEROES = [
+  { suit: '#e8322a', sleeve: '#ff5a3c', trim: '#ffd23a', glow: '255,196,40' },  // scarlet / gold
+  { suit: '#1f6fff', sleeve: '#4a90ff', trim: '#b8f0ff', glow: '80,170,255' },  // blue
+  { suit: '#19b84a', sleeve: '#3fdc6c', trim: '#e8ffb0', glow: '90,240,120' },  // green
+  { suit: '#b02cff', sleeve: '#c860ff', trim: '#ffd0ff', glow: '210,110,255' }, // violet
+  { suit: '#ff8a00', sleeve: '#ffab3c', trim: '#fff0a0', glow: '255,170,40' },  // orange
+  { suit: '#00c2c7', sleeve: '#3fe0e4', trim: '#d0ffff', glow: '60,230,235' }   // cyan
+];
+// v5.2 weapon unlocks: rounds 1-2 axes only; weird weapons phase in from round 3
+var WPN_UNLOCK = { axe: 1, sword: 3, daggers: 4, sickle: 4, flail: 5, zweihander: 6, maul: 6, lance: 7 };
+function weaponAllowed(k, r) { return r >= (WPN_UNLOCK[k] || 1); }
+function unlockedPool(r) { var pool = [], k; for (k in WPN_UNLOCK) if (k !== 'axe' && r >= WPN_UNLOCK[k]) pool.push(k); return pool; }
 function enemyWeapon(i) {
   var r = run.round;
-  if (r <= 1) return 'axe';
-  var pool = ['sword', 'daggers'];
-  if (r >= 3) pool.push('sickle', 'flail');
-  if (r >= 4) pool.push('zweihander', 'maul');
-  if (r >= 5) pool.push('lance');
-  var chance = Math.min(0.85, 0.35 + 0.12 * (r - 2));
-  if (i === 1 && r === 2) chance = 1;
-  var k = rnd() < chance ? pool[Math.floor(rnd() * pool.length)] : 'axe';
-  if (i > 0 && k !== 'axe' && foes.some(function (q) { return q.wpn.key === k; })) k = pool[Math.floor(rnd() * pool.length)];
+  if (r <= 2) return 'axe';
+  var pool = unlockedPool(r);
+  // share of non-axe enemies ramps smoothly: ~30% at round 3 up to ~85% from round 9
+  var chance = Math.min(0.85, 0.3 + 0.09 * (r - 3));
+  if (rnd() >= chance) return 'axe';
+  var k = pool[Math.floor(rnd() * pool.length)];
+  if (i > 0 && foes.some(function (q) { return q.wpn.key === k; }) && pool.length > 1) {
+    var alt = pool.filter(function (q) { return !foes.some(function (e) { return e.wpn.key === q; }); });
+    if (alt.length) k = alt[Math.floor(rnd() * alt.length)];
+  }
   return k;
 }
+// v5.2 enemy count curve: 1, 1, 2, 2, 3, 4, 6, 8, 10, 12 ... then +2 per round, capped at MAX_FOES
+var FOE_CURVE = [1, 1, 2, 2, 3, 4, 6, 8, 10, 12];
+function foeCurve(r) { return r <= FOE_CURVE.length ? FOE_CURVE[r - 1] : FOE_CURVE[FOE_CURVE.length - 1] + 2 * (r - FOE_CURVE.length); }
+function foeCount(r) { return Math.min(MAX_FOES, foeCurve(r)); }
+function foeTough(r) { return clamp(foeCurve(r) - MAX_FOES, 0, 6); }
 function spawnEnemies(s0) {
-  var n = Math.min(MAX_FOES, run.round), tough = clamp(run.round - MAX_FOES, 0, 6);
+  var n = foeCount(run.round), tough = foeTough(run.round);
   foes = [A];
   var taken = [s0, A];
   for (var i = 1; i < n; i++) {
@@ -4289,10 +4588,12 @@ function spawnEnemies(s0) {
     var e = makeFighter(best, Math.atan2(-best.y, -best.x), true, enemyWeapon(i));
     foes.push(e); taken.push(e);
   }
+  if (run.round <= 2 && A.wpn.key !== 'axe') makeWeapon(A, 'axe');
   for (var k = 0; k < foes.length; k++) {
-    var f = foes[k]; f.suit = SUITS[k][0]; f.sleeve = SUITS[k][1]; f.arrow = SUITS[k][2]; f.tough = tough;
+    var f = foes[k], su = SUITS[k % SUITS.length]; f.suit = su[0]; f.sleeve = su[1]; f.arrow = su[2]; f.tough = tough;
     f.ai.tgt = foes.length > 1 ? null : P; f.ai.tgtT = 0; f.ai.hunter = k === 0; f.ai.wT = rr(1, 3); f.ai.wGoal = null; f.ai.whim = rr(0, 8);
   }
+  P.hero = 0;
   all = [P].concat(foes);
   for (var m = 0; m < foes.length; m++) { chooseTarget(foes[m]); if (!foes[m].ai.tgt) foes[m].ai.tgt = P; }
   chooseFocus();
@@ -4322,7 +4623,9 @@ function chooseFocus() {
   var best = null, bs = 1e9;
   for (var i = 0; i < foes.length; i++) {
     var f = foes[i]; if (!alive(f)) continue;
-    var s = dist2(f, P) - (f.ai.tgt === P ? 3 : 0) - (f === A ? 3 : 0);
+    var d = dist2(f, P);
+    var s = d - (f.ai.tgt === P ? 3 : 0) - (f === A ? 3 : 0);
+    if (!f.spotted && d > 12) s += 60; // v5.2: don't frame hidden, unseen enemies
     if (s < bs) { bs = s; best = f; }
   }
   if (best) A = best;
@@ -4392,6 +4695,7 @@ function updateWorld(dt) {
     aiThink(f, f.ai.tgt, dt);
   }
   for (i = 0; i < all.length; i++) stepFighter(all[i], dt);
+  updateSpots(dt);
   stepCombat(dt);
   for (i = 0; i < all.length; i++) {
     f = all[i];
@@ -4440,7 +4744,7 @@ function drawBanner() {
   ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.1) + 'px sans-serif';
   ctx.strokeText('ROUND ' + run.round, W / 2, y); ctx.fillStyle = '#f4e8c8'; ctx.fillText('ROUND ' + run.round, W / 2, y);
   ctx.font = 'bold 16px sans-serif'; ctx.lineWidth = 4;
-  var t = n + (n === 1 ? ' enemy' : ' enemies, every one for themselves') + (run.round > MAX_FOES ? ' (tougher)' : '');
+  var t = n + (n === 1 ? ' enemy' : ' enemies, every one for themselves') + (foeTough(run.round) > 0 ? ' (tougher)' : '');
   ctx.strokeText(t, W / 2, y + 28, W - 20); ctx.fillText(t, W / 2, y + 28, W - 20);
   var u = UNLOCK_TXT[run.round];
   if (u) { ctx.font = '14px sans-serif'; ctx.fillStyle = '#e0c890'; ctx.strokeText(u, W / 2, y + 50); ctx.fillText(u, W / 2, y + 50); }
@@ -4463,6 +4767,7 @@ function groupGoal(g, zMin) {
   var x0 = Math.min(P.x, A.x), x1 = Math.max(P.x, A.x), y0 = Math.min(P.y, A.y), y1 = Math.max(P.y, A.y), n = 0;
   for (var i = 0; i < foes.length && n < 3; i++) {
     var f = foes[i]; if (f === A || !alive(f) || dist2(f, P) > 16) continue;
+    if (!f.spotted && !onScreenPt(f.x, f.y)) continue;
     var a0 = Math.min(x0, f.x), a1 = Math.max(x1, f.x), b0 = Math.min(y0, f.y), b1 = Math.max(y1, f.y);
     if (Math.min(W * CAM_BODY / Math.max(a1 - a0, 0.01), H * CAM_BODY / Math.max(b1 - b0, 0.01)) < zMin) continue;
     x0 = a0; x1 = a1; y0 = b0; y1 = b1; n++;
@@ -4530,6 +4835,79 @@ function drawBlood() {
   ctx.globalAlpha = 1;
 }
 
+
+// ---------- v5.2: stealth spotting for off-screen enemy arrows ----------
+// An enemy is spotted only when it is on the player's screen with line of sight. Once spotted, its edge arrow
+// stays solid while it is off screen but in range and in sight; otherwise it fades (3-6 s, faster when far or hidden)
+// and when gone the enemy is unspotted again.
+var SPOT_RANGE = 34;
+function onScreenPt(x, y) {
+  var s = w2s(x, y), m = 4;
+  return s.x >= m && s.x <= W - m && s.y >= m && s.y <= H - m;
+}
+function segHitsRect(ax, ay, bx, by, o) {
+  var c = Math.cos(-(o.a || 0)), sn = Math.sin(-(o.a || 0));
+  var x0 = (ax - o.x) * c - (ay - o.y) * sn, y0 = (ax - o.x) * sn + (ay - o.y) * c;
+  var x1 = (bx - o.x) * c - (by - o.y) * sn, y1 = (bx - o.x) * sn + (by - o.y) * c;
+  var dx = x1 - x0, dy = y1 - y0, t0 = 0, t1 = 1;
+  var p = [-dx, dx, -dy, dy], q = [x0 + o.hw, o.hw - x0, y0 + o.hh, o.hh - y0];
+  for (var i = 0; i < 4; i++) {
+    if (Math.abs(p[i]) < 1e-9) { if (q[i] < 0) return false; }
+    else { var t = q[i] / p[i]; if (p[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; } }
+  }
+  return true;
+}
+function segHitsCircle(ax, ay, bx, by, cx, cy, r) {
+  var dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+  var t = l2 > 0 ? clamp(((cx - ax) * dx + (cy - ay) * dy) / l2, 0, 1) : 0;
+  var px = ax + dx * t - cx, py = ay + dy * t - cy;
+  return px * px + py * py < r * r;
+}
+// returns 0 clear, 1 partly obscured (trees), 2 blocked (walls, castle, cavern rock, boulders)
+function sightBlock(ax, ay, bx, by) {
+  var len = Math.hypot(bx - ax, by - ay), steps = Math.max(1, Math.ceil(len / 2)), trees = 0, seen = null, res = 0;
+  for (var k = 0; k <= steps; k++) {
+    var list = nearObs(ax + (bx - ax) * k / steps, ay + (by - ay) * k / steps);
+    for (var i = 0; i < list.length; i++) {
+      var o = list[i];
+      if (o.broken || (seen && seen.indexOf(o) >= 0)) continue;
+      (seen || (seen = [])).push(o);
+      if (o.kind === 'wall') { if (!o.dune && segHitsRect(ax, ay, bx, by, o)) return 2; }
+      else if (o.kind === 'tree') { if (segHitsCircle(ax, ay, bx, by, o.x, o.y, o.r * 1.05)) trees++; }
+      else if (segHitsCircle(ax, ay, bx, by, o.x, o.y, o.r)) return 2;
+    }
+  }
+  return trees >= 3 ? 2 : trees;
+}
+// v5.2 arrow tuning (Duke): once spotted, the arrow stays clearly visible in combat and chases.
+// It dims mainly with distance and is gone only beyond ARROW_FADE_SCREENS screen widths (the screen's longer side).
+// Obstruction dims it slightly; time out of sight fades it slowly over ARROW_TIME_FADE seconds.
+var ARROW_FADE_SCREENS = 2.25;   // fully faded beyond this many screen widths
+var ARROW_DIM_START = 0.75;      // full opacity up to this many screen widths
+var ARROW_TIME_FADE = 20;        // seconds out of sight to fade out from time alone
+var ARROW_BLOCK_DIM = 0.75;      // opacity multiplier behind walls / rock
+var ARROW_TREE_DIM = 0.88;       // opacity multiplier through trees
+function updateSpots(dt) {
+  if (!P) return;
+  var screenW = Math.max(W, H) / cam.zoom;
+  for (var i = 0; i < foes.length; i++) {
+    var f = foes[i];
+    if (f.losT === undefined) { f.spotted = !!f.spotted; f.arrowA = 0; f.seenT = -99; f.losT = -1; f.los = 0; }
+    if (f.escaped || (!f.alive && !f.falling)) { f.spotted = false; f.arrowA = 0; continue; }
+    var d = dist2(f, P);
+    if (simTime - f.losT > 0.12) { f.los = sightBlock(P.x, P.y, f.x, f.y); f.losT = simTime; }
+    var onScr = onScreenPt(f.x, f.y);
+    if (onScr && f.los < 2) { f.spotted = true; f.seenT = simTime; f.arrowA = 1; continue; }
+    if (!f.spotted) { f.arrowA = 0; continue; }
+    var ds = d / screenW;
+    var distA = ds <= ARROW_DIM_START ? 1 : clamp(1 - (ds - ARROW_DIM_START) / (ARROW_FADE_SCREENS - ARROW_DIM_START), 0, 1);
+    var obsA = f.los === 2 ? ARROW_BLOCK_DIM : f.los === 1 ? ARROW_TREE_DIM : 1;
+    var timeA = clamp(1 - Math.max(0, simTime - f.seenT - 2) / ARROW_TIME_FADE, 0, 1);
+    f.arrowA = distA * obsA * timeA;
+    if (f.arrowA <= 0.03) { f.spotted = false; f.arrowA = 0; }
+  }
+}
+
 // ---------- loop ----------
 var last = performance.now(), ready = false, lastRebuild = -1e9;
 function resetCtx() {
@@ -4559,6 +4937,7 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v52: { spots: updateSpots, sight: sightBlock, onScreen: onScreenPt, curve: foeCurve, count: foeCount, tough: foeTough, suits: SUITS, heroes: HEROES, unlock: WPN_UNLOCK, allowed: weaponAllowed, carry: function () { return run.carry; }, end: endRound },
   v51: { run: run, foes: function () { return foes; }, all: function () { return all; }, setRound: function (r, s) { run.round = r; startRound(s === undefined ? randomSeed() : s); },
     next: nextRound, kill: kill, mount: mountDisc, blood: blood, drip: addDrip, bleed: bleed, hasShield: hasShield, diff: islandDiff, tiers: TIERS,
     camGoal: camGoal, snap: snapCam, equip: swapWeapon, drop: dropPick, inPit: inPit, locked: sfxLocked, place: function (f, x, y) { if (f.disc) { f.disc.rider = null; f.disc = null; } f.x = x; f.y = y; f.vx = f.vy = 0; resetWeapon(f); } },
