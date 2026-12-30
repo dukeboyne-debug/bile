@@ -89,6 +89,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 8. HUD cleanup: remove the tip-speed meter (show speed on the weapon instead), the pop-up text and the disc dots.
 9. Pause button, god mode test link, no mute on the left stick.
 10. Disc rooster tail: a spray of white water behind discs over water that grows with speed, plus a hiss.
+11. Procedural rocks and trees: rocks get random irregular outlines with shading; trees get canopies of overlapping leafy blobs in mixed greens (the red dot goes), and sometimes grow in dense groves that act as natural, choppable walls.
 
 ## Later ideas
 - Tundra ice and frozen sea.
