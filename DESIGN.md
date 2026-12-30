@@ -26,8 +26,8 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 ## Weapons
 | Weapon | Hands | Role |
 |---|---|---|
-| One-handed axe | 1 + shield | Starter. Small crescent double blades, quick. *(new design queued)* |
-| Two-handed battle axe | 2 | Today's big double-bladed axe with a slightly longer haft. Rare find. *(queued)* |
+| One-handed axe | 1 + shield | Starter. Small crescent double blades. Fast, like the dueling sword. *(new design queued)* |
+| Two-handed battle axe | 2 | Today's big double-bladed axe with a slightly longer haft. Slow and destructive. Rare find. *(queued)* |
 | Dueling sword | 1 + shield | Fun all-rounder. Needs full arm extension on the thrust. |
 | Daggers | 2 (twin) | Speed demon (+15% walking speed). Full reach turns them into a blender. Gets behind people. |
 | Sickle | 1 + shield | Hooks around shields and yanks riders off discs. |
