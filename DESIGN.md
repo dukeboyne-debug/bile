@@ -92,6 +92,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 11. Procedural rocks and trees: rocks get random irregular outlines with shading; trees get canopies of overlapping leafy blobs in mixed greens (the red dot goes), and sometimes grow in dense groves that act as natural, choppable walls.
 
 ## Later ideas
+- **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Man-made stone breaks and natural rock doesn't, and they look different.
 - Tundra ice and frozen sea.
 - Archipelago maps you can only cross by disc.
 - Early-round homage look: flowers, an irregular grid, older colors.
