@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.3.1</title>
+<title>Bile v5.4</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.3.1 -->
+<!-- Bile v5.4 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -45,7 +45,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.3.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.4 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1531,40 +1531,37 @@ function placeV4() {
     if (ok && !reachablePoint(map.reach, c, FIGHT_R)) ok = false;
     if (ok) map.heals.push({ x: c.x, y: c.y, used: false });
   }
-  // portal sites: precomputed per disc, hidden until that disc is first mounted
-  for (var di = 0; di < map.discs.length; di++) {
-    var d = map.discs[di], dr = regionAt(d.x, d.y);
-    var pc = [], best = null;
-    for (var t2 = 0; t2 < 700; t2++) {
-      var px = rr(-map.bx, map.bx), py = rr(-map.by, map.by);
-      if (!walkable(px, py, 2.0) || !reachablePoint(map.reach, { x: px, y: py }, 1.05)) continue;
-      var ddisc = Math.hypot(px - d.x, py - d.y);
-      if (ddisc < 28) continue;
-      var pr = regionAt(px, py);
-      var s2 = ddisc * 0.08 + rnd() * 3;
-      if (pr !== dr) s2 += 5; // preferably another biome
-      if (pr === RT.forest || pr === RT.cavern || pr === RT.castle) s2 += 2;
-      var clash = false;
-      for (var q = 0; q < map.discs.length; q++) if (Math.hypot(px - map.discs[q].x, py - map.discs[q].y) < 10) clash = true;
-      for (var q2 = 0; q2 < map.heals.length; q2++) if (Math.hypot(px - map.heals[q2].x, py - map.heals[q2].y) < 5) clash = true;
-      for (var q3 = 0; q3 < map.portals.length; q3++) if (Math.hypot(px - map.portals[q3].x, py - map.portals[q3].y) < 14) clash = true;
-      for (var q4 = 0; q4 < sp.length; q4++) if (Math.hypot(px - sp[q4].x, py - sp[q4].y) < 8) clash = true;
-      if (clash) continue;
-      pc.push({ x: px, y: py, s: s2 });
-    }
-    pc.sort(function (a, b) { return b.s - a.s; });
-    for (var k2 = 0; k2 < pc.length; k2++) { if (reachablePoint(map.reach, pc[k2], 1.05)) { best = pc[k2]; break; } }
-    if (!best) best = freeSpotNear(d.x, d.y, 1.05) || { x: d.x, y: d.y };
-    var po = { x: best.x, y: best.y, disc: d, col: d.col, open: false, seen: false, r: 1.9 };
-    d.portal = po; map.portals.push(po);
+  // v5.4: one independent portal per map, hidden until one minute into the round
+  var pc = [], best = null;
+  for (var t2 = 0; t2 < 700; t2++) {
+    var px = rr(-map.bx, map.bx), py = rr(-map.by, map.by);
+    if (!walkable(px, py, 2.0) || coastSD(px, py) < 4 || !reachablePoint(map.reach, { x: px, y: py }, 1.05)) continue;
+    var clash = false;
+    for (var q = 0; q < map.discs.length; q++) if (Math.hypot(px - map.discs[q].x, py - map.discs[q].y) < 10) clash = true;
+    for (var q2 = 0; q2 < map.heals.length; q2++) if (Math.hypot(px - map.heals[q2].x, py - map.heals[q2].y) < 5) clash = true;
+    for (var q4 = 0; q4 < sp.length; q4++) if (Math.hypot(px - sp[q4].x, py - sp[q4].y) < 10) clash = true;
+    if (!clash) pc.push({ x: px, y: py });
   }
+  if (pc.length) best = pc[Math.floor(rnd() * pc.length)];
+  if (!best) {
+    var G = map.reach;
+    for (var gk = 0, seenG = 0; gk < G.lab.length; gk++) {
+      if (G.lab[gk] !== G.main) continue;
+      var gp = { x: gx(G, gk), y: gy(G, gk) };
+      if (!reachablePoint(G, gp, FIGHT_R)) continue;
+      seenG++;
+      if (rnd() * seenG < 1) best = gp;
+    }
+  }
+  if (!best) best = { x: sp[0].x, y: sp[0].y };
+  map.portals.push({ x: best.x, y: best.y, isPortal: true, col: '#b45cff', open: false, seen: false, r: 1.9, openedAt: 0 });
 }
-function openPortalFor(d) {
-  if (!d || !d.portal || d.portal.open) return;
-  d.portal.open = true;
-  if (d.rider && d.rider.isAI && !nearP(d, 30)) return;
-  say('A PORTAL HAS OPENED', 2.8);
-  SND.portalOpen();
+var PORTAL_TIME = 60;
+function updateTimedPortal() {
+  var po = map.portals[0];
+  if (!po || po.open || round.over || simTime < PORTAL_TIME) return;
+  po.open = true; po.openedAt = simTime;
+  sndAt(po, 'portalOpen');
 }
 function checkPortalAndHeal(f) {
   if (f.falling || !f.alive || round.over) return;
@@ -1578,16 +1575,15 @@ function checkPortalAndHeal(f) {
         f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.wounds = 0;
         if (f.ai) f.ai.flee = false;
         rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
-        if (!f.isAI || nearP(f, 30)) { say(f.isAI ? 'ENEMY FOUND A HEAL' : 'HEALED', 1.8); SND.heal(); }
+        if (!f.isAI || nearP(f, 30)) { say(f.isAI ? 'ENEMY FOUND A HEAL' : 'HEALED', 1.8); sndAt(f, 'heal'); }
       }
     }
   }
-  // portals: only a disc rider can escape
-  if (!f.disc) return;
-  var po = f.disc.portal;
+  // v5.4: any fighter can escape through the single portal, on foot or by disc
+  var po = map.portals[0];
   if (po && po.open && Math.hypot(f.x - po.x, f.y - po.y) < po.r + 0.4) {
     f.escaped = true;
-    SND.escape();
+    sndAt(f, 'escape');
     if (f.isAI) { score.escA++; aiEscape(f); }
     else { score.escP++; endRound('ep', 'YOU ESCAPED'); }
   }
@@ -1630,7 +1626,7 @@ function startRound(newSeed) {
   P = makeFighter(s0, f0, false);
   A = makeFighter(s1, f0 + Math.PI, true, enemyWeapon(0));
   spawnEnemies(s0);
-  clearBlood();
+  clearBlood(); clearExhaust();
   parts = []; splashes = []; rings = []; chips = []; pendingBash = 0; lastShieldTap = -9;
   round = { over: false, text: '', t: 0, winner: null };
   simTime = 0;
@@ -1741,9 +1737,7 @@ function mountDisc(f, d) {
   d.vx = f.vx * 0.6; d.vy = f.vy * 0.6;
   f.x = d.x; f.y = d.y;
   stats.mounts++;
-  var fresh = d.portal && !d.portal.open;
-  openPortalFor(d);
-  if (f === P && d.tier) say((d.tier === 2 ? 'TURBO DISC!' : 'FAST DISC') + (fresh ? ' PORTAL OPEN' : ''), 2.2);
+  if (f === P && d.tier) say(d.tier === 2 ? 'TURBO DISC!' : 'FAST DISC', 2.2);
 }
 function dismount(f, thrown) {
   var d = f.disc; if (!d) return;
@@ -2378,7 +2372,7 @@ function startFall(f, why) {
   f.falling = true; f.fallT = 0; f.fallWhy = why;
   if (f.disc) { f.disc.rider = null; f.disc = null; }
   if (why === 'water') rings.push({ x: f.x, y: f.y, t: 0, kind: 'water' });
-  if (why === 'water') SND.splash(); else if (why === 'lava') SND.lava(); else SND.whistle();
+  if (why === 'water') sndAt(f, 'splash'); else if (why === 'lava') sndAt(f, 'lava'); else sndAt(f, 'whistle');
   f.vx = 0; f.vy = 0;
 }
 function kill(f) { if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
@@ -2389,7 +2383,7 @@ function sever(v, name, p, hx, hy, att) {
   var sp = Math.min(att.axeSpeed, 14) * 0.55 + 2;
   parts.push({ kind: name, x: p.x, y: p.y, vx: dx / d * sp + att.vx * 0.3, vy: dy / d * sp + att.vy * 0.3, a: Math.random() * 6, w: (Math.random() - 0.5) * 18, r: p.r, skin: v.isAI ? '#b9a58c' : '#d8c3a5' });
   splash(p.x, p.y, 16, true);
-  if (name === 'head') { kill(v); SND.decap(); } else SND.chop();
+  if (name === 'head') { kill(v); sndAt(v, 'decap'); } else sndAt(v, 'chop');
 }
 
 function knock(v, nx, ny, imp) {
@@ -2467,7 +2461,7 @@ function blockCheck(att, def) {
     if (pw > 8) { var b = att.disc || att; b.vx -= bx / bl * 1.5; b.vy -= by / bl * 1.5; }
     chipBurst(att.x + cx, att.y + cy, 4, '#ffd890', -nx, -ny, 5);
     stats.blocks++; noteHit(def, att);
-    SND.clang();
+    sndAt(def, 'clang');
   }
   return true;
 }
@@ -2549,7 +2543,7 @@ function hitTarget(att, def) {
       b.vx += nx * sh; b.vy += ny * sh;
       w.w *= 0.6; w.recoil = 0.06;
       stats.haftHits++;
-      SND.thud(2);
+      sndAt(def, 'thud', 2);
     }
     return;
   }
@@ -2570,7 +2564,7 @@ function hitTarget(att, def) {
   if (def.tough > 0) power *= 1 - 0.05 * def.tough;
   if (bestPart !== 'torso' && power > (bestPart === 'head' ? 12.5 : 9.5)) { sever(def, bestPart, p2, wx - bvx / vl, wy - bvy / vl, att); severed = true; dmg = bestPart === 'head' ? 4 : 2; }
   else {
-    SND.thud(power);
+    sndAt(def, 'thud', power);
     splash(wx, wy, power > 6 ? 7 : 2, false);
     if (power > 6) {
       dmg = bestPart === 'torso' ? (power > 15 ? 3 : power > 11.5 ? 2 : 1) : (power > 7.5 ? 1 : 0);
@@ -2641,7 +2635,7 @@ function bashTarget(att, def) {
     att.vx *= -0.3; att.vy *= -0.3;
     att.bashHit = true;
     stats.bashes++;
-    SND.bash();
+    sndAt(def, 'bash');
   }
 }
 
@@ -2772,18 +2766,24 @@ function aiThink(f, o, dt) {
     }
   }
   if (ai.discGoal && (ai.discGoal.rider || f.disc)) ai.discGoal = null;
-  // v4: crippled AI heads for its portal on a disc, or a known heal if that's closer
-  var escGoal = null;
-  if (fleeing && !canHit) {
-    if (f.disc && f.disc.portal && f.disc.portal.open) escGoal = f.disc.portal;
-    else if (!f.disc) {
-      var hd = ai.discGoal ? Math.hypot(ai.discGoal.x - f.x, ai.discGoal.y - f.y) : 1e9;
-      for (var hi = 0; hi < map.heals.length; hi++) {
-        var hh = map.heals[hi]; if (hh.used) continue;
-        var dh = Math.hypot(hh.x - f.x, hh.y - f.y);
-        if (!hh.known && dh < 22) hh.known = true; // discovered by coming near
-        if (hh.known && dh < hd && dh < 30) { escGoal = hh; hd = dh; }
-      }
+  // v5.4: fleeing AI heads for the single open portal, on foot or riding, unless a known heal is closer
+  var escGoal = null, openPo = map.portals[0];
+  if (fleeing && openPo && openPo.open) {
+    escGoal = openPo;
+    var hd = Math.hypot(openPo.x - f.x, openPo.y - f.y);
+    for (var hi = 0; hi < map.heals.length; hi++) {
+      var hh = map.heals[hi]; if (hh.used) continue;
+      var dh = Math.hypot(hh.x - f.x, hh.y - f.y);
+      if (!hh.known && dh < 22) hh.known = true;
+      if (hh.known && dh < hd && dh < 30) { escGoal = hh; hd = dh; }
+    }
+  } else if (fleeing && !canHit && !f.disc) {
+    var hd0 = ai.discGoal ? Math.hypot(ai.discGoal.x - f.x, ai.discGoal.y - f.y) : 1e9;
+    for (var hi0 = 0; hi0 < map.heals.length; hi0++) {
+      var hh0 = map.heals[hi0]; if (hh0.used) continue;
+      var dh0 = Math.hypot(hh0.x - f.x, hh0.y - f.y);
+      if (!hh0.known && dh0 < 22) hh0.known = true;
+      if (hh0.known && dh0 < hd0 && dh0 < 30) { escGoal = hh0; hd0 = dh0; }
     }
   }
   var goal = o;
@@ -3061,11 +3061,13 @@ for (var i = 0; i < parts.length; i++) {
   for (var j = splashes.length - 1; j >= 0; j--) {
     var s = splashes[j];
     s.x += s.vx * dt; s.y += s.vy * dt; s.vx *= 0.9; s.vy *= 0.9;
+    if (map.portals.length && map.portals[0].open) portalPull(s, dt, 1);
     s.life -= dt;
     if (s.life <= 0) splashes.splice(j, 1);
   }
   updateChips(dt);
   for (var ri = rings.length - 1; ri >= 0; ri--) { rings[ri].t += dt; if (rings[ri].t > 1.2) rings.splice(ri, 1); }
+  if (!round.over) updateExhaust();
   updateCam(dt);
   updatePortalSeen();
   for (var mi = msgs.length - 1; mi >= 0; mi--) { msgs[mi].t += dt; if (msgs[mi].t > msgs[mi].dur) msgs.splice(mi, 1); }
@@ -3142,7 +3144,7 @@ function damageObs(o, dmg, hx, hy, fx, fy, byAI) {
   if (byAI) chopStats.aiChops++;
   var col = o.dest === 'tree' ? '#6b4a2a' : o.dest === 'wall' ? '#b5afa4' : '#8a847a';
   chipBurst(hx, hy, dmg > 18 ? 6 : 3, col, fx, fy, 3 + dmg * 0.08);
-  if (o.dest === 'tree') SND.woodChop(dmg); else SND.stoneHit(dmg, o.dest === 'rock');
+  if (o.dest === 'tree') sndAt(o, 'woodChop', dmg); else sndAt(o, 'stoneHit', dmg, o.dest === 'rock');
   if (o.hp <= 0) breakObs(o, fx, fy);
   return dmg;
 }
@@ -3167,7 +3169,7 @@ function breakObs(o, fx, fy) {
   chipBurst(o.x, o.y, 16, col, -(fx || 1), -(fy || 0), 5);
   chipBurst(o.x, o.y, 8, o.dest === 'tree' ? '#6b4a2a' : '#5d564b', fx || 0, fy || 0, 4);
   if (o.dest === 'tree') chopStats.treesBroken++; else if (o.dest === 'wall') chopStats.wallsBroken++; else chopStats.rocksBroken++;
-  SND.crumble(o.dest);
+  sndAt(o, 'crumble', o.dest);
   chopStats.maxBreakMs = Math.max(chopStats.maxBreakMs, performance.now() - t0);
 }
 
@@ -3220,6 +3222,7 @@ function updateChips(dt) {
   for (var i = chips.length - 1; i >= 0; i--) {
     var c = chips[i];
     c.x += c.vx * dt; c.y += c.vy * dt; c.a += c.w * dt;
+    if (map.portals.length && map.portals[0].open) portalPull(c, dt, 0.8);
     var fr = Math.exp(-3 * dt); c.vx *= fr; c.vy *= fr;
     c.life -= dt;
     if (c.life <= 0) chips.splice(i, 1);
@@ -3351,7 +3354,7 @@ function chopTargetOk(f, goal) {
   if (!goal) return false;
   if (goal === ai.tgt && goal.alive !== undefined) return true;      // an enemy fighter
   if (goal === ai.discGoal) return true;                             // a disc
-  if (goal.open !== undefined && goal.disc !== undefined) return true; // a portal
+  if (goal.isPortal) return true; // a portal
   return false;
 }
 function pathLen(path, f) {
@@ -3445,6 +3448,10 @@ function drawBody(x, y, face, opt) {
   ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 0.62, r * 0.95, 0, 0, Math.PI * 2);
   ctx.fillStyle = opt.flash ? '#f2e6d0' : opt.suit; ctx.fill();
   ctx.strokeStyle = '#1d1712'; ctx.lineWidth = 2 / cam.zoom; ctx.stroke();
+  if (opt.trim) {
+    ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 0.50, r * 0.80, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(255,236,190,0.42)'; ctx.lineWidth = 1.4 / cam.zoom; ctx.stroke();
+  }
   if (opt.head) circle(r * 0.22, 0, r * 0.46, opt.flash ? '#fff4e0' : opt.skin, '#1d1712', 2 / cam.zoom);
   else circle(r * 0.3, 0, r * 0.22, '#7a1f1a');
   ctx.restore();
@@ -3465,9 +3472,61 @@ function drawArm(f, arm, skin, suit) {
 }
 function drawHand(f, arm, skin) { circle(f.x + arm.hx, f.y + arm.hy, 0.19, skin, '#1d1712', 1.5 / cam.zoom); }
 
+// v5.4 visual axe pose: the elbow and hand lead like a bat swing; the blade centre stays put.
+function axeVisual(f, arm) {
+  var w = f.wpn, physical = arm || f.ikR;
+  var v = w.vis;
+  if (!v) v = w.vis = { side: physical.side, sx: 0, sy: 0, ex: 0, ey: 0, hx: 0, hy: 0, bend: 2.1, lead: -physical.side, target: -physical.side, swing: 0, t: simTime, ls: 0, ll: 0 };
+  var dt = clamp(simTime - v.t, 0, 0.1);
+  v.t = simTime;
+  if (w.w > 1.2) v.target = 1;
+  else if (w.w < -1.2) v.target = -1;
+  var want = clamp((Math.max(Math.abs(w.w), Math.abs(w.wsF || 0) * 0.65) - 1.0) / 6.5, 0, 1);
+  if (dt > 0) {
+    // when reversing, pass through a nearly straight arm rather than snapping the elbow
+    v.lead += (v.target - v.lead) * (1 - Math.exp(-dt / 0.10));
+    v.swing += (want - v.swing) * (1 - Math.exp(-dt / (want > v.swing ? 0.09 : 0.28)));
+  }
+  var S = shoulder(f, physical.side);
+  var bx = w.gx + Math.cos(w.a) * 1.62, by = w.gy + Math.sin(w.a) * 1.62;
+  var dx = bx - S.x, dy = by - S.y, d = Math.hypot(dx, dy) || 0.001;
+  var ux = dx / d, uy = dy / d;
+  var tuck = clamp((1 - w.ext) * 0.5, 0, 0.2);
+  var armD = 1.49 + 0.23 * v.swing - tuck;
+  var haft = 1.80 + 0.06 * (1 - v.swing); // original grip-to-blade-centre distance: 1.62
+  haft = clamp(haft, Math.abs(d - armD) + 0.02, d + armD - 0.02);
+  var x = (armD * armD - haft * haft + d * d) / (2 * d);
+  var h = Math.sqrt(Math.max(0, armD * armD - x * x));
+  var handSide = physical.side;
+  var hx = S.x + ux * x - uy * h * handSide;
+  var hy = S.y + uy * x + ux * h * handSide;
+  var ax = hx - S.x, ay = hy - S.y, ad = clamp(Math.hypot(ax, ay), 0.01, UPPER + FORE - 0.005);
+  var al = Math.hypot(ax, ay) || 1, qx = ax / al, qy = ay / al;
+  var along = (UPPER * UPPER - FORE * FORE + ad * ad) / (2 * ad);
+  var eh = Math.sqrt(Math.max(0, UPPER * UPPER - along * along));
+  // smooth signed bend; magnitude falls during a reversal
+  var bs = clamp(v.lead * 1.6, -1, 1);
+  v.sx = S.x; v.sy = S.y;
+  v.ex = S.x + qx * along - qy * eh * bs;
+  v.ey = S.y + qy * along + qx * eh * bs;
+  v.hx = hx; v.hy = hy;
+  v.bend = Math.acos(clamp((UPPER * UPPER + FORE * FORE - ad * ad) / (2 * UPPER * FORE), -1, 1));
+  var rx = hx - w.gx, ry = hy - w.gy;
+  v.ls = rx * Math.cos(w.a) + ry * Math.sin(w.a);
+  v.ll = -rx * Math.sin(w.a) + ry * Math.cos(w.a);
+  v.bx = bx; v.by = by;
+  return v;
+}
 function drawAxe(f, off) {
   var w = off || f.wpn;
-  drawShape(w.key, f.x + w.gx, f.y + w.gy, w.a, (off ? off.power : f.axeSpeed) > 12.5, 1);
+  var VA = !off && w.key === 'axe' && f.armR ? axeVisual(f) : null;
+  if (VA) {
+    // rotate the complete visual axe around the unchanged blade centre so the haft stays straight
+    var va = Math.atan2(VA.by - VA.hy, VA.bx - VA.hx);
+    var vl = Math.hypot(VA.bx - VA.hx, VA.by - VA.hy);
+    VA.ls = 1.62 - vl; VA.ll = 0;
+    drawShape(w.key, f.x + VA.bx - Math.cos(va) * 1.62, f.y + VA.by - Math.sin(va) * 1.62, va, f.axeSpeed > 12.5, 1, VA);
+  } else drawShape(w.key, f.x + w.gx, f.y + w.gy, w.a, (off ? off.power : f.axeSpeed) > 12.5, 1);
   var D = w.def, hot = f.axeSpeed > 12.5;
   if (D.chain) {
     var tx = f.x + w.gx + Math.cos(w.a) * D.len, ty = f.y + w.gy + Math.sin(w.a) * D.len;
@@ -3476,23 +3535,32 @@ function drawAxe(f, off) {
     circle(f.x + w.bx - 0.1, f.y + w.by - 0.1, 0.1, '#a0a0a0');
   }
 }
-function drawShape(key, x, y, a, hot, sc) {
+function drawShape(key, x, y, a, hot, sc, VA) {
   var D = WEAPONS[key], lw = 1.5 / cam.zoom / sc, w = { key: key };
   var steel = hot ? '#ffd27a' : '#b4b6b0';
   ctx.save(); ctx.translate(x, y); ctx.rotate(a); if (sc !== 1) ctx.scale(sc, sc);
 ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
   if (w.key === 'axe') {
     // v5.3.1: classic symmetrical labrys: concave top and bottom curves, convex outer edges, round top knob
+    if (VA) {
+      ctx.save();
+      var vlen = Math.hypot(1.62 - VA.ls, VA.ll), vang = Math.atan2(-VA.ll, 1.62 - VA.ls);
+      ctx.translate(VA.ls, VA.ll); ctx.rotate(vang);
+    }
     ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
     ctx.fillStyle = '#6b4a2b'; ctx.strokeStyle = '#2a2018'; ctx.lineWidth = lw;
-    ctx.beginPath(); ctx.rect(D.butt, -0.065, 2.0 - D.butt, 0.13); ctx.fill(); ctx.stroke();
+    var HB = VA ? -0.55 : D.butt;
+    var HE = VA ? vlen + 0.05 : 2.0;
+    var HG0 = VA ? -0.43 : D.butt;
+    ctx.beginPath(); ctx.rect(HB, -0.065, HE - HB, 0.13); ctx.fill(); ctx.stroke();
     ctx.fillStyle = '#7a1f1a';
-    ctx.beginPath(); ctx.rect(D.butt, -0.095, 0.52, 0.19); ctx.fill();
+    ctx.beginPath(); ctx.rect(HG0, -0.095, VA ? 0.72 : 0.52, 0.19); ctx.fill();
     ctx.strokeStyle = '#2a1a12'; ctx.stroke();
     ctx.beginPath();
-    for (var gw = 0; gw < 3; gw++) { var gwx = D.butt + 0.13 + gw * 0.13; ctx.moveTo(gwx, -0.09); ctx.lineTo(gwx, 0.09); }
+    for (var gw = 0; gw < 3; gw++) { var gwx = HG0 + 0.13 + gw * (VA ? 0.19 : 0.13); ctx.moveTo(gwx, -0.09); ctx.lineTo(gwx, 0.09); }
     ctx.stroke();
-    circle(D.butt, 0, 0.11, '#3a3a38', '#1e1e1c', lw);
+    circle(HB, 0, 0.11, '#3a3a38', '#1e1e1c', lw);
+    if (VA) ctx.restore();
 
     // One lobe, mirrored across both axes. Coordinates: [along the haft, sideways] around the head centre (1.62, 0).
     var AC = 1.62;
@@ -3581,23 +3649,21 @@ function drawFighter(f) {
     circle(f.x + _hp.x + Math.cos(f.axeT) * gl, f.y + _hp.y + Math.sin(f.axeT) * gl, 0.28, null, f.wpn.desync > 0.5 ? '#ff6040' : '#f0e8d0', 1.5 / cam.zoom);
     ctx.globalAlpha = 1;
   }
+  var heroTrim = null;
   if (!f.isAI) {
-    var HR = HEROES[f.hero || 0], a0 = ctx.globalAlpha;
+    var HR = HEROES[f.hero || 0];
     suit = HR.suit; sleeve = HR.sleeve;
-    // hero glow + bright ring so the player reads instantly in a crowd
-    ctx.globalAlpha = a0 * 0.3 * (0.8 + 0.2 * Math.sin(simTime * 3));
-    circle(f.x, f.y, 1.75, 'rgba(' + HR.glow + ',0.6)');
-    ctx.globalAlpha = a0;
-    circle(f.x, f.y, 1.32, null, HR.trim, 2.5 / cam.zoom);
+    heroTrim = HR.trim; // highlight follows the suit; no disc-like circle under the fighter
   }
-  drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head });
+  drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim });
   if (f.armL) drawArm(f, f.ikL, skin, sleeve);
   if (ownsShield(f)) drawShield(f);
   if (f.off && f.armL) { drawAxe(f, f.off); drawHand(f, f.ikL, skin); }
   if (f.armR) {
-    drawArm(f, f.ikR, skin, sleeve);
+    var rightArm = f.wpn.key === 'axe' ? axeVisual(f) : f.ikR;
+    drawArm(f, rightArm, skin, sleeve);
     drawAxe(f);
-    drawHand(f, f.ikR, skin);
+    drawHand(f, rightArm, skin);
     if (f.armL && f.wpn.def.hands === 2) drawHand(f, f.ikL, skin);
   }
   if (f.head) circle(f.x + Math.cos(f.face) * 0.22, f.y + Math.sin(f.face) * 0.22, 0.46, f.flash > 0 ? '#fff4e0' : skin, '#1d1712', 2 / cam.zoom);
@@ -3645,22 +3711,174 @@ function drawDisc(d) {
 ctx.restore();
 }
 
-function drawPortal(po) {
-  if (!po.open || !po.seen) return; // hidden until opened and first seen in view
-  var z = cam.zoom;
-  ctx.save(); ctx.translate(po.x, po.y);
-  ctx.globalAlpha = 0.22; circle(0, 0, po.r * 1.6, po.col); ctx.globalAlpha = 1;
-  circle(0, 0, po.r, 'rgba(10,8,20,0.75)', po.col, 4 / z);
-  for (var k = 0; k < 3; k++) {
-    ctx.save(); ctx.rotate(simTime * (1.6 + k * 0.5) * (k % 2 ? -1 : 1) + k * 2.1);
-    ctx.strokeStyle = po.col; ctx.lineWidth = 2.5 / z; ctx.globalAlpha = 0.9;
-    ctx.beginPath(); ctx.arc(0, 0, po.r * (0.75 - k * 0.2), 0, Math.PI * 1.3); ctx.stroke();
-    ctx.restore();
+// ---------- v5.4: pooled disc exhaust and portal effects ----------
+var EX_CAP = 390, EX_LIFE = 0.75, exhaust = [], exHead = 0;
+for (var exi = 0; exi < EX_CAP; exi++) exhaust.push({ ax: 0, ay: 0, x: 0, y: 0, nx: 0, ny: 0, born: -99, tier: 0, alpha: 0 });
+function clearExhaust() { for (var i = 0; i < EX_CAP; i++) exhaust[i].born = -99; exHead = 0; }
+function updateExhaust() {
+  for (var i = 0; i < all.length; i++) {
+    var f = all[i], d = f.disc;
+    if (!d || !f.alive || f.falling) { f.exDisc = null; continue; }
+    var sp = Math.hypot(f.vx, f.vy);
+    if (f.exDisc !== d) { f.exDisc = d; f.exX = f.x; f.exY = f.y; f.exT = simTime; continue; }
+    var dx = f.x - f.exX, dy = f.y - f.exY, moved = Math.hypot(dx, dy);
+    if (sp < 1.2 || moved > 5) { f.exX = f.x; f.exY = f.y; f.exT = simTime; continue; }
+    if (simTime - f.exT < 0.045 && moved < 0.9) continue;
+    if (moved < 0.08) continue;
+    var e = exhaust[exHead]; exHead = (exHead + 1) % EX_CAP;
+    e.ax = f.exX; e.ay = f.exY; e.x = f.x; e.y = f.y;
+    e.nx = -dy / moved; e.ny = dx / moved;
+    e.born = simTime; e.tier = d.tier || 0; e.alpha = clamp(sp / 10, 0.3, 1);
+    f.exX = f.x; f.exY = f.y; f.exT = simTime;
   }
-  ctx.globalAlpha = 1;
-  if (P.disc === po.disc) circle(0, 0, po.r * (1.25 + 0.1 * Math.sin(simTime * 6)), null, '#ffffff', 3 / z);
-  drawPips(po.disc.id, po.r * 1.12, po.col, 0.24);
+}
+function drawExhaust() {
+  // batched by colour, age and layer to keep a dozen riders cheap
+  ctx.save(); ctx.lineCap = 'round';
+  for (var layer = 0; layer < 2; layer++) {
+    for (var tier = 0; tier < 3; tier++) {
+      var T = TIERS[tier];
+      for (var b = 0; b < 4; b++) {
+        var any = false;
+        ctx.beginPath();
+        for (var i = 0; i < EX_CAP; i++) {
+          var e = exhaust[i], age = simTime - e.born;
+          if (age < 0 || age >= EX_LIFE || e.tier !== tier) continue;
+          if (Math.min(3, Math.floor(age / EX_LIFE * 4)) !== b) continue;
+          if (Math.abs(e.x - cam.x) > W / 2 / cam.zoom + 3 || Math.abs(e.y - cam.y) > H / 2 / cam.zoom + 3) continue;
+          var spread = 0.58 + age * 0.30;
+          ctx.moveTo(e.ax + e.nx * spread, e.ay + e.ny * spread);
+          ctx.lineTo(e.x + e.nx * spread, e.y + e.ny * spread);
+          ctx.moveTo(e.ax - e.nx * spread, e.ay - e.ny * spread);
+          ctx.lineTo(e.x - e.nx * spread, e.y - e.ny * spread);
+          if (!layer) { ctx.moveTo(e.ax, e.ay); ctx.lineTo(e.x, e.y); }
+          any = true;
+        }
+        if (!any) continue;
+        var fade = 1 - b / 4;
+        ctx.globalAlpha = (layer ? 0.48 : 0.17) * fade;
+        ctx.strokeStyle = layer ? T.trail : T.col;
+        ctx.lineWidth = (layer ? 0.13 : 0.65) * (0.35 + 0.65 * fade);
+        ctx.stroke();
+      }
+    }
+  }
   ctx.restore();
+}
+var portalSprite = null, portalLeft = [], portalRight = [];
+for (var pli = 0; pli <= 24; pli++) { portalLeft.push([0, 0]); portalRight.push([0, 0]); }
+function drawPortal(po) {
+  if (!po.open) return; // hidden and inactive until the round timer opens it
+  var t = simTime, z = cam.zoom, R = po.r;
+  var opening = clamp((t - po.openedAt) / 0.65, 0, 1);
+  opening = opening * opening * (3 - 2 * opening);
+  ctx.save();
+  ctx.translate(po.x, po.y);
+  var scale = 0.25 + 0.75 * opening;
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = 0.35 + 0.65 * opening;
+  if (!portalSprite) {
+    portalSprite = document.createElement('canvas'); portalSprite.width = portalSprite.height = 128;
+    var g = portalSprite.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(8,0,20,1)');
+    gr.addColorStop(0.20, 'rgba(19,0,38,0.98)');
+    gr.addColorStop(0.38, 'rgba(116,25,190,0.95)');
+    gr.addColorStop(0.55, 'rgba(164,65,255,0.62)');
+    gr.addColorStop(0.76, 'rgba(112,30,205,0.25)');
+    gr.addColorStop(1, 'rgba(90,20,180,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  }
+  var outer = R * 2.05;
+  ctx.drawImage(portalSprite, -outer, -outer, outer * 2, outer * 2);
+
+  // tapering curved bands collapsing into a dark centre
+  for (var layer = 0; layer < 2; layer++) {
+    ctx.beginPath();
+    for (var k = 0; k < 4; k++) {
+      var left = portalLeft, right = portalRight;
+      for (var j = 0; j <= 24; j++) {
+        var u = j / 24;
+        var rad = R * (0.20 + (layer ? 0.95 : 1.30) * u);
+        var ang = k * Math.PI / 2 - t * (1.35 + (layer ? 0.25 : 0)) + u * 3.5 + layer * 0.35;
+        var width = R * (layer ? 0.055 : 0.19) * Math.sin(Math.PI * u);
+        var ca = Math.cos(ang), sa = Math.sin(ang);
+        left[j][0] = ca * (rad - width); left[j][1] = sa * (rad - width);
+        right[j][0] = ca * (rad + width); right[j][1] = sa * (rad + width);
+      }
+      ctx.moveTo(left[0][0], left[0][1]);
+      for (var lft = 1; lft < left.length; lft++) ctx.lineTo(left[lft][0], left[lft][1]);
+      for (var rgt = right.length - 1; rgt >= 0; rgt--) ctx.lineTo(right[rgt][0], right[rgt][1]);
+      ctx.closePath();
+    }
+    ctx.globalAlpha = opening * (layer ? 0.78 : 0.70);
+    ctx.fillStyle = layer ? '#e5c2ff' : '#b956ff';
+    ctx.fill();
+  }
+  ctx.globalAlpha = opening;
+  circle(0, 0, R * 0.43, '#10051f');
+
+  // dust and smoke spiralling inward, visible even in the early rounds
+  if (!ATMO.sprites) atmoInit();
+  for (var n = 0; n < 22; n++) {
+    var ph = (t * (0.36 + (n % 4) * 0.045) + n / 22) % 1;
+    var rr0 = R * (0.18 + 3.15 * Math.pow(1 - ph, 1.15));
+    var aa = n * 2.39996 - t * 0.7 - ph * ph * 3.8;
+    var xx = Math.cos(aa) * rr0, yy = Math.sin(aa) * rr0;
+    var fadeP = Math.sin(ph * Math.PI) * opening;
+    if (n % 3 === 0) {
+      var sz = 1.1 + 0.8 * (1 - ph);
+      ctx.globalAlpha = 0.32 * fadeP;
+      ctx.drawImage(ATMO.sprites.cloudDark, xx - sz / 2, yy - sz / 2, sz, sz);
+    } else {
+      ctx.globalAlpha = 0.75 * fadeP;
+      ctx.strokeStyle = n % 2 ? '#e4c7ff' : '#c9bca5';
+      ctx.lineWidth = 0.075;
+      var tail = 0.30 + 0.30 * ph;
+      ctx.beginPath();
+      ctx.moveTo(xx, yy);
+      ctx.lineTo(Math.cos(aa + 0.10) * (rr0 + tail), Math.sin(aa + 0.10) * (rr0 + tail));
+      ctx.stroke();
+    }
+  }
+
+  // crackling, branching lightning
+  var tick = Math.floor(t * 13);
+  ctx.beginPath();
+  for (var l = 0; l < 4; l++) {
+    var seed = tick * 17.13 + l * 31.71;
+    if (l === 3 && tick % 3 === 0) continue;
+    var base = l * 1.57 + Math.sin(seed) * 0.8 + t * 0.3;
+    var bx0 = 0, by0 = 0;
+    for (var m = 0; m <= 6; m++) {
+      var q = m / 6, lr = R * (0.38 + q * (1.15 + 0.25 * Math.sin(seed + 2)));
+      var jitter = m === 0 || m === 6 ? 0 : Math.sin(seed * 3.7 + m * 12.9) * 0.25;
+      var la = base + q * 0.45 + jitter;
+      var lx = Math.cos(la) * lr, ly = Math.sin(la) * lr;
+      if (m === 0) ctx.moveTo(lx, ly); else ctx.lineTo(lx, ly);
+      if (m === 3) { bx0 = lx; by0 = ly; }
+    }
+    ctx.moveTo(bx0, by0);
+    ctx.lineTo(bx0 + Math.cos(base + 0.9) * 0.55, by0 + Math.sin(base + 0.9) * 0.55);
+    ctx.lineTo(bx0 + Math.cos(base + 0.65) * 0.95, by0 + Math.sin(base + 0.65) * 0.95);
+  }
+  ctx.globalAlpha = opening * 0.35; ctx.strokeStyle = '#b65cff'; ctx.lineWidth = 0.25; ctx.stroke();
+  ctx.globalAlpha = opening * (tick % 4 === 0 ? 0.65 : 1); ctx.strokeStyle = '#f6e9ff'; ctx.lineWidth = Math.max(0.055, 1.3 / z); ctx.stroke();
+  ctx.restore();
+}
+function portalPull(q, dt, strength) {
+  var po = map.portals[0];
+  if (!po || !po.open) return;
+  var dx = po.x - q.x, dy = po.y - q.y, d2 = dx * dx + dy * dy;
+  if (d2 >= 64) return;
+  var d = Math.sqrt(d2);
+  if (d < 0.35) {
+    q.x = po.x; q.y = po.y;
+    if (q.life !== undefined) q.life = 0;
+    return;
+  }
+  var k = 1 - d / 8, move = Math.min(d, strength * (1.2 + 5.5 * k) * dt);
+  q.x += dx / d * move - dy / d * 1.6 * k * dt;
+  q.y += dy / d * move + dx / d * 1.6 * k * dt;
 }
 function drawHeal(h) {
   if (h.used) return;
@@ -3698,9 +3916,10 @@ function drawWorld() {
   ctx.globalAlpha = 1;
   drawBlood();
   for (var wi5 = 0; wi5 < map.picks.length; wi5++) if (inView(map.picks[wi5].x, map.picks[wi5].y, 3)) drawPick(map.picks[wi5]);
-  for (var pi4 = 0; pi4 < map.portals.length; pi4++) if (inView(map.portals[pi4].x, map.portals[pi4].y, 4)) drawPortal(map.portals[pi4]);
+  for (var pi4 = 0; pi4 < map.portals.length; pi4++) if (inView(map.portals[pi4].x, map.portals[pi4].y, 8)) drawPortal(map.portals[pi4]);
   for (var hi4 = 0; hi4 < map.heals.length; hi4++) if (inView(map.heals[hi4].x, map.heals[hi4].y, 3)) drawHeal(map.heals[hi4]);
-  for (var di = 0; di < map.discs.length; di++) drawDisc(map.discs[di]);
+  drawExhaust();
+  for (var di = 0; di < map.discs.length; di++) if (inView(map.discs[di].x, map.discs[di].y, 3)) drawDisc(map.discs[di]);
 
   for (var rr0 = 0; rr0 < rings.length; rr0++) {
     var rg = rings[rr0];
@@ -3840,6 +4059,19 @@ function drawAtmosphere() {
       var sy = q.y + wy * t - cam.y * cam.zoom * L.factor;
       sx = ((sx + 210) % periodX + periodX) % periodX - 210;
       sy = ((sy + 210) % periodY + periodY) % periodY - 210;
+      var apo = map.portals[0];
+      if (apo && apo.open) {
+        var apx = W / 2 + (apo.x - cam.x) * cam.zoom, apy = H / 2 + (apo.y - cam.y) * cam.zoom;
+        var adx = sx - apx, ady = sy - apy, ar = 8.5 * cam.zoom, ad2 = adx * adx + ady * ady;
+        if (ad2 < ar * ar) {
+          var au = 1 - Math.sqrt(ad2) / ar;
+          var pull = au * (0.55 + 0.20 * Math.sin(t * 1.8 + q.p));
+          var rot = -au * (0.9 + 0.25 * Math.sin(t * 1.3 + q.p));
+          var ac = Math.cos(rot), as = Math.sin(rot);
+          sx = apx + (adx * ac - ady * as) * (1 - pull);
+          sy = apy + (adx * as + ady * ac) * (1 - pull);
+        }
+      }
       var size;
       if (L.kind === 'dust') {
         size = (2.2 + 2.6 * q.k) * Math.max(0.8, zf);
@@ -3854,6 +4086,18 @@ function drawAtmosphere() {
       }
       ctx.drawImage(img, sx - size / 2, sy - size / 2, size, size * (L.kind === 'cloud' ? 0.62 : 1));
       ATMO.drawn++;
+    }
+  }
+  var tp = map.portals[0];
+  if (tp && tp.open && inView(tp.x, tp.y, 8)) {
+    var tpx = W / 2 + (tp.x - cam.x) * cam.zoom, tpy = H / 2 + (tp.y - cam.y) * cam.zoom;
+    for (var wi = 0; wi < 8; wi++) {
+      var wp = (t * 0.30 + wi / 8) % 1;
+      var wr = (0.35 + 5.8 * (1 - wp)) * cam.zoom;
+      var wa = wi * 2.4 - t * 0.55 - wp * 3.0;
+      var wsz = (1.6 - 0.9 * wp) * cam.zoom;
+      ctx.globalAlpha = 0.16 * Math.sin(wp * Math.PI) * clamp((t - tp.openedAt) / 0.65, 0, 1);
+      ctx.drawImage(sp.cloud, tpx + Math.cos(wa) * wr - wsz / 2, tpy + Math.sin(wa) * wr - wsz * 0.31, wsz, wsz * 0.62);
     }
   }
   ctx.restore();
@@ -4007,7 +4251,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.3.1';
+    var vt = 'Bile v5.4';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -4116,6 +4360,69 @@ function track(node, stopAt) {
   SFX.voices++;
   node.onended = function () { SFX.voices = Math.max(0, SFX.voices - 1); try { node.disconnect(); } catch (e) {} };
 }
+// v5.4: screen-relative 2D audio. Pooled buses keep one-shot node counts bounded.
+var SFX_RANGE = 72, sfxBuses = [], sfxBus = null;
+function makePanner(c) { return c.createStereoPanner ? c.createStereoPanner() : c.createGain(); }
+function setPan(node, value, t) {
+  if (!node.pan) return;
+  if (t === undefined) node.pan.value = value;
+  else node.pan.setTargetAtTime(value, t, 0.06);
+}
+function portalAudibility(d) {
+  // the portal can be heard faintly across the island and rises clearly on approach
+  return 0.10 + 0.90 / (1 + Math.pow(d / 16, 1.65));
+}
+function spatialAudio(src, range, out) {
+  out = out || {};
+  out.pan = 0; out.gain = 1; out.dist = 0; out.doppler = 1; out.radial = 0;
+  if (!src || typeof P === 'undefined' || !P || src === P) return out;
+  var dx = src.x - P.x, dy = src.y - P.y, d = Math.hypot(dx, dy);
+  range = range || SFX_RANGE;
+  out.dist = d;
+  out.pan = 0.88 * dx / Math.max(d, 5);
+  var k = Math.max(0, d - 3);
+  var g = 1 / (1 + Math.pow(k / 15, 1.55));
+  var tail = clamp((range - d) / (range * 0.25), 0, 1);
+  out.gain = g * tail;
+  if (d > 0.05) {
+    var rvx = (src.vx || 0) - (P.vx || 0), rvy = (src.vy || 0) - (P.vy || 0);
+    out.radial = (rvx * dx + rvy * dy) / d;
+    out.doppler = clamp(110 / (110 + out.radial), 0.72, 1.38);
+  }
+  return out;
+}
+function sndAt(src, name, a, b) {
+  if (!sfxReady()) return;
+  var sp = spatialAudio(src);
+  if (sp.gain < 0.02) return;
+  var important = name === 'escape' || name === 'portalOpen';
+  if (SFX.voices >= SFX.maxVoices + (important ? 3 : 0)) return;
+  if (name === 'step' && SFX.voices > 8) return;
+  if (src !== P && name === 'whoosh' && SFX.voices > 9) return;
+  var c = SFX.ctx, now = c.currentTime, bus = null;
+  for (var i = 0; i < sfxBuses.length; i++) if (sfxBuses[i].until <= now) { bus = sfxBuses[i]; break; }
+  if (!bus && sfxBuses.length < 16) {
+    var g = c.createGain(), pan = makePanner(c);
+    g.connect(pan); pan.connect(SFX.master);
+    bus = { g: g, pan: pan, until: 0 };
+    sfxBuses.push(bus);
+  }
+  if (!bus) return;
+  bus.g.gain.setValueAtTime(sp.gain, now);
+  setPan(bus.pan, sp.pan);
+  bus.until = now + 0.05;
+  var prev = sfxBus;
+  sfxBus = bus;
+  try { SND[name](a, b); }
+  finally { sfxBus = prev; }
+}
+function connectSfx(g, o) {
+  if (sfxBus) {
+    g.connect(sfxBus.g);
+    sfxBus.until = Math.max(sfxBus.until, SFX.ctx.currentTime + (o.delay || 0) + o.dur + 0.06);
+  } else g.connect(SFX.master);
+}
+
 // filtered noise burst with optional frequency sweep
 function nBurst(o) {
   var c = SFX.ctx, t = c.currentTime + (o.delay || 0);
@@ -4127,7 +4434,7 @@ function nBurst(o) {
   g.gain.setValueAtTime(0.0001, t);
   g.gain.exponentialRampToValueAtTime(Math.max(0.001, o.vol), t + (o.atk || 0.01));
   g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
-  src.connect(f); f.connect(g); g.connect(SFX.master);
+  src.connect(f); f.connect(g); connectSfx(g, o);
   src.start(t, Math.random() * 0.5); src.stop(t + o.dur + 0.02);
   track(src);
 }
@@ -4144,7 +4451,7 @@ function tone(o) {
   var out = g;
   if (o.lp) { var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = o.lp; osc.connect(lp); lp.connect(g); }
   else osc.connect(g);
-  g.connect(SFX.master);
+  connectSfx(g, o);
   osc.start(t); osc.stop(t + o.dur + 0.02);
   track(osc);
 }
@@ -4195,9 +4502,11 @@ var SND = {
     tone({ f0: 120, f1: 45, dur: 0.2, vol: 0.55, wave: 'sine' });
     nBurst({ f0: 1200, f1: 300, dur: 0.1, vol: 0.3, type: 'lowpass' });
   },
-  step: function () {
-    if (!sfxReady() || SFX.voices > 6) return; sfxCount('step');
-    nBurst({ f0: 300 + Math.random() * 200, dur: 0.045, vol: 0.05, type: 'lowpass' });
+  step: function (k) {
+    if (!sfxReady() || SFX.voices > 8) return; sfxCount('step');
+    k = clamp(k === undefined ? 0.6 : k, 0, 1.25);
+    nBurst({ f0: 520 + 380 * k + Math.random() * 180, f1: 240, dur: 0.075, vol: 0.045 + 0.065 * k, q: 0.9, type: 'bandpass', atk: 0.006 });
+    tone({ f0: 125 + Math.random() * 25, f1: 65, dur: 0.065, vol: 0.035 + 0.045 * k, wave: 'sine' });
   },
   mount: function () {
     if (!sfxReady()) return; sfxCount('mount');
@@ -4265,34 +4574,146 @@ var SND = {
     [330, 294, 247, 165].forEach(function (f, i) { tone({ f0: f, f1: f * 0.97, dur: 0.28, vol: 0.22, wave: 'sawtooth', lp: 1200, delay: i * 0.16 }); });
   }
 };
-function humStart() {
-  if (!SFX.ctx || SFX.hum) return;
+var discLoops = [], portalLoop = null, humDesired = [];
+function makeDiscLoop() {
   var c = SFX.ctx;
-  var o1 = c.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 70;
-  var o2 = c.createOscillator(); o2.type = 'square'; o2.frequency.value = 35;
+  var o1 = c.createOscillator(), o2 = c.createOscillator(), o3 = c.createOscillator();
   var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500;
   var g = c.createGain(); g.gain.value = 0;
-  o1.connect(lp); o2.connect(lp); lp.connect(g); g.connect(SFX.master);
-  o1.start(); o2.start();
-  SFX.hum = { o1: o1, o2: o2, lp: lp }; SFX.humGain = g;
+  var g1 = c.createGain(), g2 = c.createGain(), g3 = c.createGain();
+  var pan = makePanner(c);
+  o1.connect(g1); o2.connect(g2); o3.connect(g3);
+  g1.connect(lp); g2.connect(lp); g3.connect(lp);
+  lp.connect(g); g.connect(pan); pan.connect(SFX.master);
+  var lfo = c.createOscillator(), lfoGain = c.createGain();
+  lfo.type = 'sine'; lfo.frequency.value = 13; lfoGain.gain.value = 0;
+  lfo.connect(lfoGain); lfoGain.connect(lp.frequency);
+  o1.start(); o2.start(); o3.start(); lfo.start();
+  return { o1: o1, o2: o2, o3: o3, g1: g1, g2: g2, g3: g3, lp: lp, g: g, pan: pan, lfo: lfo, lfoGain: lfoGain, rider: null, tier: -1, panValue: 0, gainValue: 0, doppler: 1 };
 }
-function humUpdate() {
-  var rider = null;
-  if (typeof P !== 'undefined' && P && P.disc && !P.falling) rider = P;
-  else if (typeof A !== 'undefined' && A && A.disc && !A.falling && (foes.length < 2 || nearP(A, 30))) rider = A;
-  if (!rider || !SFX.ctx) {
-    if (SFX.humGain && SFX.humGain.gain.value > 0) SFX.humGain.gain.setTargetAtTime(0, SFX.ctx.currentTime, 0.08);
-    return;
+function portalSoundStart() {
+  if (portalLoop || !SFX.ctx) return;
+  var c = SFX.ctx;
+  var buf = c.createBuffer(1, Math.floor(c.sampleRate * 2), c.sampleRate), data = buf.getChannelData(0);
+  var burst = 0;
+  for (var i = 0; i < data.length; i++) {
+    if (Math.random() < 0.0012) burst = 0.35 + Math.random() * 0.65;
+    data[i] = (Math.random() * 2 - 1) * (0.08 + burst);
+    burst *= 0.985;
   }
-  humStart();
-  var sp = Math.hypot(rider.vx, rider.vy);
-  var f = 60 + sp * 9;
+  var noise = c.createBufferSource(); noise.buffer = buf; noise.loop = true;
+  var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1500; bp.Q.value = 0.7;
+  var ng = c.createGain(); ng.gain.value = 0.55;
+  var o1 = c.createOscillator(), o2 = c.createOscillator();
+  o1.type = 'sine'; o1.frequency.value = 73;
+  o2.type = 'triangle'; o2.frequency.value = 110.5;
+  var lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 420;
+  var og = c.createGain(); og.gain.value = 0.48;
+  var g = c.createGain(); g.gain.value = 0;
+  var pulse = c.createGain(); pulse.gain.value = 0.78;
+  var lfo = c.createOscillator(), depth = c.createGain();
+  lfo.frequency.value = 0.85; depth.gain.value = 0.22;
+  lfo.connect(depth); depth.connect(pulse.gain);
+  var mod = c.createGain(); mod.gain.value = 5;
+  lfo.connect(mod); mod.connect(o2.frequency);
+  var pan = makePanner(c);
+  noise.connect(bp); bp.connect(ng); ng.connect(pulse);
+  o1.connect(lp); o2.connect(lp); lp.connect(og); og.connect(pulse);
+  pulse.connect(g); g.connect(pan); pan.connect(SFX.master);
+  noise.start(); o1.start(); o2.start(); lfo.start();
+  portalLoop = { g: g, pan: pan, gainValue: 0, panValue: 0 };
+}
+function setWave(o, wave) { if (o.type !== wave) o.type = wave; }
+function humUpdate() {
+  if (!SFX.ctx || typeof P === 'undefined' || !P) return;
   var t = SFX.ctx.currentTime;
-  SFX.hum.o1.frequency.setTargetAtTime(f, t, 0.05);
-  SFX.hum.o2.frequency.setTargetAtTime(f / 2, t, 0.05);
-  SFX.hum.lp.frequency.setTargetAtTime(350 + sp * 60, t, 0.08);
-  SFX.humGain.gain.setTargetAtTime(SFX.muted ? 0 : (rider === P ? 0.07 : 0.035), t, 0.1);
-  SFX.humSpeed = sp;
+  humDesired.length = 0;
+  if (!round.over) {
+    if (P.disc && alive(P)) humDesired.push(P);
+    while (humDesired.length < 4) {
+      var best = null, bd = SFX_RANGE;
+      for (var i = 0; i < foes.length; i++) {
+        var f = foes[i];
+        if (!f.disc || !alive(f) || humDesired.indexOf(f) >= 0) continue;
+        var d = dist2(f, P);
+        if (d < bd) { bd = d; best = f; }
+      }
+      if (!best) break;
+      humDesired.push(best);
+    }
+  }
+  for (var v = 0; v < discLoops.length; v++) {
+    var old = discLoops[v];
+    if (old.rider && humDesired.indexOf(old.rider) < 0) old.rider = null;
+  }
+  for (var h = 0; h < humDesired.length; h++) {
+    var want = humDesired[h], found = null;
+    for (var q = 0; q < discLoops.length; q++) if (discLoops[q].rider === want) { found = discLoops[q]; break; }
+    if (found) continue;
+    for (var q2 = 0; q2 < discLoops.length; q2++) if (!discLoops[q2].rider) { found = discLoops[q2]; break; }
+    if (!found && discLoops.length < 4) { found = makeDiscLoop(); discLoops.push(found); }
+    if (found) { found.rider = want; found.tier = -1; }
+  }
+  SFX.humSpeed = humDesired.length ? Math.hypot(humDesired[0].vx, humDesired[0].vy) : 0;
+  for (var n = 0; n < discLoops.length; n++) {
+    var L = discLoops[n], r = L.rider;
+    if (!r || SFX.muted) {
+      L.gainValue = 0;
+      L.g.gain.setTargetAtTime(0, t, 0.08);
+      continue;
+    }
+    var sp = Math.hypot(r.vx, r.vy), tier = r.disc.tier || 0;
+    var a = spatialAudio(r);
+    if (L.tier !== tier) {
+      L.tier = tier;
+      if (tier === 0) {
+        setWave(L.o1, 'sawtooth'); setWave(L.o2, 'square'); setWave(L.o3, 'sine');
+        L.g1.gain.value = 1; L.g2.gain.value = 1; L.g3.gain.value = 0;
+      } else if (tier === 1) {
+        setWave(L.o1, 'sine'); setWave(L.o2, 'sine'); setWave(L.o3, 'triangle');
+        L.g1.gain.value = 0.65; L.g2.gain.value = 0.32; L.g3.gain.value = 0.18;
+      } else {
+        setWave(L.o1, 'sawtooth'); setWave(L.o2, 'square'); setWave(L.o3, 'sawtooth');
+        L.g1.gain.value = 0.65; L.g2.gain.value = 0.42; L.g3.gain.value = 0.16;
+      }
+    }
+    var pitch = a.doppler, f1, f2, f3, cut, vol;
+    if (tier === 0) {
+      f1 = 60 + sp * 9; f2 = f1 / 2; f3 = f1;
+      cut = 350 + sp * 60; vol = r === P ? 0.035 : 0.0175;
+    } else if (tier === 1) {
+      f1 = 190 + sp * 24; f2 = f1 * 2.003; f3 = f1 * 3.01;
+      cut = 1700 + sp * 65; vol = r === P ? 0.043 : 0.038;
+    } else {
+      f1 = 48 + sp * 4.8; f2 = f1 * 1.503; f3 = 420 + sp * 48;
+      cut = 650 + sp * 65; vol = r === P ? 0.052 : 0.043;
+    }
+    var lag = tier === 1 ? 0.12 : 0.05;
+    L.o1.frequency.setTargetAtTime(f1 * pitch, t, lag);
+    L.o2.frequency.setTargetAtTime(f2 * pitch, t, lag);
+    L.o3.frequency.setTargetAtTime(f3 * pitch, t, lag);
+    L.lp.frequency.setTargetAtTime(cut, t, 0.08);
+    L.lfo.frequency.setTargetAtTime(9 + sp * 0.65, t, 0.1);
+    L.lfoGain.gain.setTargetAtTime(tier === 2 ? 240 + sp * 12 : 0, t, 0.08);
+    L.gainValue = vol * a.gain;
+    L.panValue = a.pan; L.doppler = pitch;
+    L.g.gain.setTargetAtTime(L.gainValue, t, 0.08);
+    setPan(L.pan, a.pan, t);
+  }
+  SFX.humGain = discLoops.length ? discLoops[0].g : null;
+
+  var po = map && map.portals[0];
+  if (po && po.open && !round.over && !SFX.muted) {
+    portalSoundStart();
+    var pa = spatialAudio(po);
+    portalLoop.gainValue = 0.13 * portalAudibility(pa.dist);
+    portalLoop.panValue = pa.pan;
+    portalLoop.g.gain.setTargetAtTime(portalLoop.gainValue, t, 0.12);
+    setPan(portalLoop.pan, pa.pan, t);
+  } else if (portalLoop) {
+    portalLoop.gainValue = 0;
+    portalLoop.g.gain.setTargetAtTime(0, t, 0.08);
+  }
 }
 function setMuted(m) {
   SFX.muted = !!m;
@@ -4310,24 +4731,39 @@ function toggleMute() { sfxUnlock(); setMuted(!SFX.muted); }
 })();
 
 // per-frame sound watchers: swings, footsteps, disc hum
-var sndPrev = { pSp: 0, aSp: 0, pCool: 0, aCool: 0, pDist: 0, px: null, py: null, pDisc: false, aDisc: false, over: false };
+var sndPrev = { over: false, enemyStepCool: 0 };
 function sndWatch(dt) {
   if (typeof P === 'undefined' || !P) return;
-  sndPrev.pCool -= dt; sndPrev.aCool -= dt;
-  function swing(f, key, ck) {
+  sndPrev.enemyStepCool -= dt;
+  for (var i = 0; i < all.length; i++) {
+    var f = all[i], st = f.snd;
+    if (!st) { f.snd = { x: f.x, y: f.y, dist: 0, sp: 0, cool: 0, disc: !!f.disc }; continue; }
+    st.cool -= dt;
     var sp = f.axeSpeed || 0;
-    if (f.armR && !f.shieldMode && sp > 4.5 && sndPrev[key] <= 4.5 && sndPrev[ck] <= 0 && !f.falling) { SND.whoosh(sp); sndPrev[ck] = 0.18; }
-    sndPrev[key] = sp;
+    var live = f.alive && !f.falling;
+    if (live && f.armR && !f.shieldMode && sp > 4.5 && st.sp <= 4.5 && st.cool <= 0) {
+      sndAt(f, 'whoosh', sp); st.cool = f === P ? 0.18 : 0.26;
+    }
+    st.sp = sp;
+    var moved = Math.hypot(f.x - st.x, f.y - st.y);
+    st.x = f.x; st.y = f.y;
+    var speed = Math.hypot(f.vx, f.vy);
+    if (live && !f.disc && !st.disc && speed > 0.45 && moved < 3 && !round.over) {
+      st.dist += moved;
+      var k = clamp(speed / 6.2, 0, 1.25);
+      var stride = 1.05 + 0.65 * Math.min(k, 1);
+      if (st.dist >= stride) {
+        st.dist -= stride;
+        if (f === P) sndAt(f, 'step', k);
+        else if (sndPrev.enemyStepCool <= 0 && nearP(f, 28)) {
+          sndAt(f, 'step', k * 0.7); sndPrev.enemyStepCool = 0.07;
+        }
+      }
+    } else if (!live || f.disc || moved >= 3) st.dist = 0;
+    var mounted = !!f.disc;
+    if (mounted && !st.disc && live) sndAt(f, 'mount');
+    st.disc = mounted;
   }
-  swing(P, 'pSp', 'pCool'); swing(A, 'aSp', 'aCool');
-  if (sndPrev.px !== null && !P.disc && !P.falling && P.alive) {
-    sndPrev.pDist += Math.hypot(P.x - sndPrev.px, P.y - sndPrev.py);
-    if (sndPrev.pDist > 1.7) { sndPrev.pDist = 0; SND.step(); }
-  }
-  sndPrev.px = P.x; sndPrev.py = P.y;
-  var pd = !!P.disc, ad = !!A.disc;
-  if ((pd && !sndPrev.pDisc) || (ad && !sndPrev.aDisc && (foes.length < 2 || nearP(A, 30)))) SND.mount();
-  sndPrev.pDisc = pd; sndPrev.aDisc = ad;
   humUpdate();
   if (round.over && !sndPrev.over) {
     var w = round.winner;
@@ -4335,7 +4771,6 @@ function sndWatch(dt) {
   }
   sndPrev.over = round.over;
 }
-
 
 // ================= v5.1 =================
 // v5.2: enemy count follows a slow-then-steep curve; MAX_FOES is the performance cap (see foeCurve)
@@ -4403,9 +4838,9 @@ function weirdKind() {
   return kind;
 }
 var TIERS = [
-  { name: 'Blue', speed: 1, acc: 1, grip: 1, col: '#6fd8ff', rgb: '100,215,255', fill: 'rgba(40,70,90,0.55)' },
-  { name: 'Yellow', speed: 1.12, acc: 1.12, grip: 0.9, col: '#ffd83a', rgb: '255,216,58', fill: 'rgba(110,90,20,0.6)' },
-  { name: 'Red turbo', speed: 1.25, acc: 1.25, grip: 0.6, col: '#ff3b30', rgb: '255,59,48', fill: 'rgba(120,25,20,0.65)' }
+  { name: 'Blue', speed: 1, acc: 1, grip: 1, col: '#6fd8ff', rgb: '100,215,255', fill: 'rgba(40,70,90,0.55)', trail: '#b5efff' },
+  { name: 'Yellow', speed: 1.12, acc: 1.12, grip: 0.9, col: '#ffd83a', rgb: '255,216,58', fill: 'rgba(110,90,20,0.6)', trail: '#fff0a0' },
+  { name: 'Red turbo', speed: 1.25, acc: 1.25, grip: 0.6, col: '#ff3b30', rgb: '255,59,48', fill: 'rgba(120,25,20,0.65)', trail: '#ff9b8c' }
 ];
 var PICK_W = { sword: 4, daggers: 3.6, sickle: 3.4, flail: 3.2, axe: 0.5, zweihander: 0.6, lance: 0.45, maul: 0.6 };
 var RARE = { zweihander: 1, lance: 1, maul: 1 };
@@ -4424,7 +4859,7 @@ function placeV51() {
   var tr = rnd();
   if (ds.length && tr < 0.04) ds[Math.floor(rnd() * ds.length)].tier = 2;
   else if (ds.length && tr < 0.16) ds[Math.floor(rnd() * ds.length)].tier = 1;
-  for (var j = 0; j < ds.length; j++) { ds[j].col = TIERS[ds[j].tier].col; if (ds[j].portal) ds[j].portal.col = ds[j].col; }
+  for (var j = 0; j < ds.length; j++) { ds[j].col = TIERS[ds[j].tier].col; }
   map.picks = [];
   map.weird = weirdKind();
   if (run.round < 3 && !map.weird) return; // v5.2: rounds 1-2 are axe-only, no weapon pickups
@@ -4501,7 +4936,7 @@ function checkPicks(f) {
     dropPick(pk.x, pk.y, old, f);
     f.pickCd = 0.6;
     if (f.isAI) { stats.aiPickups++; f.ai.swapped = true; }
-    else { stats.pickups++; if (WEAPONS[pk.key].hands === 2 && !f.armL) say('ONE ARM: WEAK', 1.6); SND.pickup(); }
+    else { stats.pickups++; if (WEAPONS[pk.key].hands === 2 && !f.armL) say('ONE ARM: WEAK', 1.6); sndAt(f, 'pickup'); }
     return;
   }
 }
@@ -4576,7 +5011,7 @@ function smashHit(att, def, power, nx, ny, wx, wy, bvx, bvy) {
   var dmg = addWound(def, power > 6 ? 0.5 + 0.25 * k : 0); // bruises, never severs
   if (dmg) splash(wx, wy, 4, false);
   chipBurst(wx, wy, 6, '#e8dcc0', kx, ky, 6);
-  SND.smash(power);
+  sndAt(def, 'smash', power);
   stats.smashes++;
   countHit(att, def, 'torso', 'smash', power, dmg);
   w.w *= 0.25; w.recoil = 0.12;
@@ -4588,11 +5023,11 @@ function smashShield(att, def, imp, nx, ny, wx, wy, w0) {
   if (pw >= M.breakAt) {
     def.shieldBroken = true; def.shieldMode = false; stats.shieldsBroken++;
     chipBurst(wx, wy, 16, '#8d7248', -bx, -by, 8); chipBurst(wx, wy, 6, '#a8a49a', -bx, -by, 7);
-    SND.crumble('wall'); SND.smash(pw);
+    sndAt(def, 'crumble', 'wall'); sndAt(def, 'smash', pw);
     if (att === P || def === P) say(def === P ? 'YOUR SHIELD SHATTERED' : 'SHIELD SHATTERED', 1.5);
     launch(def, bx, by, 12, true); w.w = w0 * 0.3;
   } else {
-    def.shAsideT = 0.9; def.shieldMode = false; SND.clang(); SND.smash(pw);
+    def.shAsideT = 0.9; def.shieldMode = false; sndAt(def, 'clang'); sndAt(def, 'smash', pw);
     launch(def, bx, by, 7, pw >= M.unseat); w.w = -w0 * 0.3;
   }
   w.recoil = 0.15;
@@ -4607,7 +5042,7 @@ function stabHit(att, def, power, part, p, type, nx, ny, wx, wy) {
   if (type === 'point' && part === 'head' && def.torso >= 2 && power > 9) { sever(def, 'head', p, wx, wy, att); dmg = 4; }
   else {
     dmg = addWound(def, am * (type === 'point' ? 0.25 + 0.17 * clamp((power - 6) / 6, 0, 1) : 0.18 + 0.15 * clamp((power - 4) / 8, 0, 1)));
-    splash(wx, wy, 4, false); SND.thud(5);
+    splash(wx, wy, 4, false); sndAt(def, 'thud', 5);
   }
   if (w.side < 0) stats.offHits++;
   countHit(att, def, part, type, power, dmg);
@@ -4699,7 +5134,7 @@ function hookCheck(att, def) {
   var what = w.snagPart;
   if (what === 'shield' && sh) {
     def.shAsideT = 1.3; def.shieldMode = false; stats.shieldRips++;
-    chipBurst(sh.x, sh.y, 6, '#ffd890', ux, uy, 5); SND.clang();
+    chipBurst(sh.x, sh.y, 6, '#ffd890', ux, uy, 5); sndAt(def, 'clang');
     yank(att, def, 'shield'); att.hitCd = 0.25;
     return true;
   }
@@ -4710,7 +5145,7 @@ function hookCheck(att, def) {
   var dmg = 2;
   def.hits++;
   if (what !== 'torso' && def[what] && def.torso >= 2) sever(def, what, bp[what], def.x, def.y, att);
-  else { SND.thud(power); splash(bp[what].x, bp[what].y, 7, false); dmg = addWound(def, 0.7); }
+  else { sndAt(def, 'thud', power); splash(bp[what].x, bp[what].y, 7, false); dmg = addWound(def, 0.7); }
   yank(att, def, what); att.hitCd = 0.3;
   countHit(att, def, what, 'hook', power, dmg);
   return true;
@@ -4878,6 +5313,7 @@ function updateWorld(dt) {
   playerCommands();
   if (pendingBash > 0) { pendingBash -= dt; if (pendingBash <= 0) { pendingBash = 0; P.bashReq = true; } }
   pathBudget = 1;
+  updateTimedPortal();
   for (i = 0; i < foes.length; i++) {
     f = foes[i];
     if (!f.alive && foes.length > 1) continue;
@@ -5126,6 +5562,16 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v54: {
+    axe: axeVisual, spatial: spatialAudio, portalGain: portalAudibility, at: sndAt,
+    audio: function () { return { discs: discLoops, portal: portalLoop, buses: sfxBuses, ctx: SFX.ctx }; },
+    watch: sndWatch, mute: setMuted, unlock: sfxUnlock,
+    exhaust: function () { return exhaust; },
+    fighter: drawFighter, think: aiThink, check: checkPortalAndHeal,
+    mapReach: function (p) { return reachablePoint(map.reach, p, FIGHT_R); },
+    splashes: function () { return splashes; }, splash: splash,
+    setTime: function (t) { simTime = t; }
+  },
   v53: { atmo: function () { return ATMO; }, level: atmoLevel, cam: cam },
   v52: { spots: updateSpots, sight: sightBlock, onScreen: onScreenPt, curve: foeCurve, count: foeCount, tough: foeTough, suits: SUITS, heroes: HEROES, unlock: WPN_UNLOCK, allowed: weaponAllowed, carry: function () { return run.carry; }, end: endRound },
   v51: { run: run, foes: function () { return foes; }, all: function () { return all; }, setRound: function (r, s) { run.round = r; startRound(s === undefined ? randomSeed() : s); },
