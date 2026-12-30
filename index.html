@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.2</title>
+<title>Bile v5.3</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.2 -->
+<!-- Bile v5.3 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -45,7 +45,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.2 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.3 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -263,6 +263,14 @@ function findPath(a, b, opt) {
   path.reverse();
   path.push({ x: b.x, y: b.y });
   return path;
+}
+// v5.3: straight walkable line between two points (sampled), used for path following and string pulling
+function walkLine(ax, ay, bx, by, m) {
+  var len = Math.hypot(bx - ax, by - ay), steps = Math.max(1, Math.ceil(len / 0.6));
+  for (var k = 1; k <= steps; k++) {
+    if (!walkable(ax + (bx - ax) * k / steps, ay + (by - ay) * k / steps, m)) return false;
+  }
+  return true;
 }
 function pathExists(a, b) { return !!findPath(a, b) || Math.hypot(a.x - b.x, a.y - b.y) < 1; }
 
@@ -1984,9 +1992,12 @@ var WEAPONS = {
     name: 'AXE', hands: 1, shield: true, mass: 2.2, com: 1.35, I: 4.6, len: 1.9, butt: -0.3, head: 1.7,
     torque: 230, brake: 1.25, force: 420, wmax: 11, kp: 9, kv: 16,
     orbit: 0.85, extMin: 0.72, rest: 1, full: 26, chop: 1.0, cleave: 0.55, push: 1,
+    // v5.3: both crescent edges cut (the zone spans the full width of the two blades); the top spike thrusts
     zones: [
-      { type: 'edge', s0: 1.45, s1: 1.95, r: 0.34, mult: 1.0 },
-      { type: 'blunt', s0: 0.1, s1: 1.3, r: 0.12, mult: 0.15 }
+      { type: 'edge', s0: 0.72, s1: 2.36, l: 0.95, r: 0.3, mult: 1.0 },
+      { type: 'edge', s0: 0.72, s1: 2.36, l: -0.95, r: 0.3, mult: 1.0 },
+      { type: 'point', s0: 2.04, s1: 2.38, r: 0.16, mult: 1.3 },
+      { type: 'blunt', s0: 0.1, s1: 1.25, r: 0.12, mult: 0.15 }
     ]
   },
   sword: {
@@ -2312,8 +2323,8 @@ function weaponPower(f) {
   if (D.chain) { w.raw = Math.hypot(w.bvx + f.vx, w.bvy + f.vy); return 14 * w.raw * D.chain.mult / D.full; }
   for (var i = 0; i < D.zones.length; i++) {
     var z = D.zones[i]; if (z.type === 'blunt') continue;
-    var s = (z.s0 + z.s1) / 2;
-    wVel(f, w.gx + Math.cos(w.a) * s, w.gy + Math.sin(w.a) * s, _v);
+    var s = (z.s0 + z.s1) / 2, zl = z.l || 0;
+    wVel(f, w.gx + Math.cos(w.a) * s - Math.sin(w.a) * zl, w.gy + Math.sin(w.a) * s + Math.cos(w.a) * zl, _v);
     var p = zonePower(f, z, _v.x, _v.y);
     if (p > best) { best = p; w.raw = Math.hypot(_v.x, _v.y); }
   }
@@ -2484,7 +2495,14 @@ function hitTarget(att, def) {
     }
     for (var k = 0; k < D.zones.length; k++) {
       var z = D.zones[k];
-      var c = segClosest(px, py, w.gx + ux * z.s0, w.gy + uy * z.s0, w.gx + ux * z.s1, w.gy + uy * z.s1);
+      // v5.3: the axe handle only pushes; a body part centered along it is not cut by the nearby blades
+      if (D === WEAPONS.axe && z.type === 'edge') {
+        var axeS = (px - w.gx) * ux + (py - w.gy) * uy;
+        var axeL = Math.abs(-(px - w.gx) * uy + (py - w.gy) * ux);
+        if (axeS < 0.5 || (axeS < 1.3 && axeL < 0.7)) continue;
+      }
+      var zl = z.l || 0, zox = -uy * zl, zoy = ux * zl; // v5.3: optional sideways offset (axe blades sit beside the haft)
+      var c = segClosest(px, py, w.gx + ux * z.s0 + zox, w.gy + uy * z.s0 + zoy, w.gx + ux * z.s1 + zox, w.gy + uy * z.s1 + zoy);
       if (c.d >= z.r + p.r) continue;
       wVel(att, c.x, c.y, _v);
       var rvx = _v.x - def.vx * 0.3, rvy = _v.y - def.vy * 0.3;
@@ -2773,18 +2791,30 @@ else if (!fleeing && ai.wGoal) goal = ai.wGoal;
   var gdist = Math.hypot(goal.x - f.x, goal.y - f.y);
   // far away: follow a walkable path around pits and obstacles
   if (f.disc && !(escGoal && escGoal === goal)) { dx = goal.x - f.x; dy = goal.y - f.y; }
-  else if ((gdist > 5.5 || goal !== o) && f.knockT <= 0) {
-    ai.pathT = (ai.pathT || 0) - dt;
-    if ((ai.pathT <= 0 || ai.pathGoal !== goal) && (foes.length < 2 || pathBudget > 0)) {
-      pathBudget--;
-      ai.path = findPath(f, goal); ai.pathT = (goal === o ? 0.5 : 0.8) * (foes.length < 2 ? 1 : 1 + 0.25 * foes.length + (gdist > 30 ? 1 : 0)); ai.pathGoal = goal;
-    }
-    dx = goal.x - f.x; dy = goal.y - f.y;
-    if (ai.path && ai.path.length) {
-      var wp = ai.path[0];
-      for (var wi = 0; wi < ai.path.length; wi++) { if (Math.hypot(ai.path[wi].x - f.x, ai.path[wi].y - f.y) > 1.6) { wp = ai.path[wi]; break; } wp = ai.path[wi]; }
-      dx = wp.x - f.x; dy = wp.y - f.y;
-    }
+  else if (f.knockT <= 0) {
+    // v5.3: also path when close but the straight line to the target is blocked by a tree, wall or rock
+    ai.losT = (ai.losT || 0) - dt;
+    if (ai.losT <= 0 || ai.losGoal !== goal) { ai.losBlocked = goal === o && gdist < 16 && !walkLine(f.x, f.y, goal.x, goal.y, 0.8); ai.losT = 0.25; ai.losGoal = goal; }
+    if (gdist > 5.5 || goal !== o || ai.losBlocked) {
+      ai.pathT = (ai.pathT || 0) - dt;
+      if ((ai.pathT <= 0 || ai.pathGoal !== goal) && (foes.length < 2 || pathBudget > 0)) {
+        pathBudget--;
+        ai.path = findPath(f, goal); ai.pathT = (goal === o ? 0.5 : 0.8) * (foes.length < 2 ? 1 : 1 + 0.25 * foes.length + (gdist > 30 ? 1 : 0)); ai.pathGoal = goal;
+      }
+      dx = goal.x - f.x; dy = goal.y - f.y;
+      if (ai.path && ai.path.length && ai.pathGoal === goal) {
+        // string-pull: aim at the farthest upcoming waypoint reachable in a straight walkable line
+        var wp = null, wj = 0;
+        for (var wi = 0; wi < ai.path.length; wi++) { if (Math.hypot(ai.path[wi].x - f.x, ai.path[wi].y - f.y) > 1.2) { wj = wi; break; } wj = wi; }
+        var lim = Math.min(ai.path.length - 1, wj + 14);
+        for (var wk = lim; wk >= wj; wk--) {
+          if (walkLine(f.x, f.y, ai.path[wk].x, ai.path[wk].y, 0.75)) { wp = ai.path[wk]; break; }
+        }
+        if (!wp) wp = ai.path[wj];
+        dx = wp.x - f.x; dy = wp.y - f.y;
+        ai.onPath = true;
+      } else ai.onPath = false;
+    } else ai.onPath = false;
   }
   var toO = Math.atan2(o.y - f.y, o.x - f.x);
   ai.thinkT -= dt;
@@ -3442,13 +3472,32 @@ function drawShape(key, x, y, a, hot, sc) {
   ctx.save(); ctx.translate(x, y); ctx.rotate(a); if (sc !== 1) ctx.scale(sc, sc);
 ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
   if (w.key === 'axe') {
-    seg(D.butt, 0, D.len, 0, '#6b4a2b', 0.16);
-    ctx.translate(D.head, 0); ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw;
+    // v5.3: double-sided bearded battle axe (Molly Hatchet style): two crescent blades with hooked beard/horn points, top spike
+    seg(D.butt, 0, 2.02, 0, '#6b4a2b', 0.15);
+    seg(D.butt, 0, D.butt + 0.22, 0, '#7a1f1a', 0.17); // wrapped butt
+    ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.2; ctx.lineJoin = 'miter'; ctx.miterLimit = 4;
+    ctx.fillStyle = steel;
     for (var sd = -1; sd <= 1; sd += 2) {
-      ctx.beginPath(); ctx.moveTo(-0.2, sd * 0.08); ctx.lineTo(0.2, sd * 0.08);
-      ctx.lineTo(0.36, sd * 0.55); ctx.quadraticCurveTo(0, sd * 0.78, -0.36, sd * 0.55); ctx.closePath(); ctx.fill(); ctx.stroke();
-      seg(-0.3, sd * 0.6, 0.3, sd * 0.6, hot ? '#fff2c0' : '#f4f4ee', 0.07);
+      ctx.beginPath();
+      ctx.moveTo(1.34, sd * 0.07);
+      ctx.quadraticCurveTo(1.12, sd * 0.5, 0.66, sd * 1.2);           // back sweep down into the beard point
+      ctx.quadraticCurveTo(0.98, sd * 0.98, 1.2, sd * 0.9);           // beard hook (inner notch)
+      ctx.bezierCurveTo(1.5, sd * 1.16, 1.98, sd * 1.08, 2.44, sd * 0.74); // crescent cutting edge up to the top horn
+      ctx.quadraticCurveTo(2.1, sd * 0.5, 1.96, sd * 0.07);           // horn back to the haft
+      ctx.closePath(); ctx.fill(); ctx.stroke();
+      // bright sharpened edge along the crescent
+      ctx.strokeStyle = hot ? '#fff2c0' : '#f6f6f0'; ctx.lineWidth = 0.06;
+      ctx.beginPath(); ctx.moveTo(0.72, sd * 1.15);
+      ctx.quadraticCurveTo(1.0, sd * 0.96, 1.2, sd * 0.88);
+      ctx.bezierCurveTo(1.5, sd * 1.12, 1.96, sd * 1.04, 2.38, sd * 0.73);
+      ctx.stroke();
+      ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.2;
     }
+    // dark socket band where the blades meet the haft
+    ctx.fillStyle = '#3a3a38'; ctx.fillRect(1.5, -0.1, 0.36, 0.2);
+    // top spike
+    ctx.fillStyle = steel;
+    ctx.beginPath(); ctx.moveTo(1.98, -0.1); ctx.lineTo(2.36, 0); ctx.lineTo(1.98, 0.1); ctx.closePath(); ctx.fill(); ctx.stroke();
   } else if (w.key === 'maul' || w.key === 'daggers' || w.key === 'sickle') {
     drawNewShape(key, D, steel, lw, hot);
   } else if (w.key === 'sword' || w.key === 'zweihander') {
@@ -3590,15 +3639,7 @@ function drawHeal(h) {
   ctx.restore();
 }
 function drawMsgs() {
-  if (!msgs.length) return;
-  var m = msgs[msgs.length - 1];
-  ctx.save();
-  ctx.globalAlpha = clamp((m.dur - m.t) / 0.6, 0, 1);
-  ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.055) + 'px sans-serif'; ctx.textAlign = 'center';
-  ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.7)';
-  ctx.strokeText(m.text, W / 2, H * 0.2);
-  ctx.fillStyle = '#f4e8c8'; ctx.fillText(m.text, W / 2, H * 0.2);
-  ctx.restore(); ctx.textAlign = 'left';
+  // v5.3: no event announcements; discover events by playing
 }
 
 function drawWorld() {
@@ -3661,6 +3702,130 @@ function drawWorld() {
 function inView(x, y, r) {
   return Math.abs(x - cam.x) < W / 2 / cam.zoom + r && Math.abs(y - cam.y) < H / 2 / cam.zoom + r;
 }
+
+// ---------- v5.3: parallax atmosphere layer (above the fight) ----------
+// Reusable layer system: each layer is a pool of particles drawn from precomputed soft sprites,
+// placed relative to the camera with its own parallax factor (>1 = higher, moves faster than the ground)
+// plus a shared wind drift. Future smoke, fire plumes and poison clouds can be added as more layers.
+var ATMO = {
+  wind: { x: 0.9, y: 0.25, t: 0 },
+  sprites: null,
+  layers: [],
+  time: 0,
+  drawn: 0
+};
+function atmoSprite(kind, size) {
+  var c = document.createElement('canvas'); c.width = size; c.height = size;
+  var g = c.getContext('2d'), h = size / 2;
+  if (kind === 'cloud') {
+    // a soft wisp: a few overlapping radial blobs, precomputed once
+    var blobs = [[0, 0, 0.46], [-0.26, 0.06, 0.3], [0.27, 0.05, 0.32], [-0.1, -0.12, 0.32], [0.14, -0.1, 0.3]];
+    for (var i = 0; i < blobs.length; i++) {
+      var bx = h + blobs[i][0] * size, by = h + blobs[i][1] * size, br = blobs[i][2] * size;
+      var rg = g.createRadialGradient(bx, by, 0, bx, by, br);
+      rg.addColorStop(0, 'rgba(255,255,255,0.55)'); rg.addColorStop(0.55, 'rgba(255,255,255,0.22)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = rg; g.fillRect(0, 0, size, size);
+    }
+  } else if (kind === 'haze') {
+    var rh = g.createRadialGradient(h, h, 0, h, h, h);
+    rh.addColorStop(0, 'rgba(255,255,255,0.5)'); rh.addColorStop(0.6, 'rgba(255,255,255,0.18)'); rh.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rh; g.fillRect(0, 0, size, size);
+  } else {
+    var rd = g.createRadialGradient(h, h, 0, h, h, h);
+    rd.addColorStop(0, 'rgba(255,255,255,0.95)'); rd.addColorStop(0.4, 'rgba(255,255,255,0.45)'); rd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rd; g.fillRect(0, 0, size, size);
+  }
+  return c;
+}
+function atmoTint(src, col) {
+  var c = document.createElement('canvas'); c.width = src.width; c.height = src.height;
+  var g = c.getContext('2d');
+  g.drawImage(src, 0, 0);
+  g.globalCompositeOperation = 'source-in'; g.fillStyle = col; g.fillRect(0, 0, c.width, c.height);
+  return c;
+}
+function atmoInit() {
+  if (ATMO.sprites) return;
+  var cloud = atmoSprite('cloud', 128), haze = atmoSprite('haze', 128), dust = atmoSprite('dust', 16);
+  ATMO.sprites = {
+    cloud: cloud, cloudDark: atmoTint(cloud, '#8a8478'), cloudRed: atmoTint(cloud, '#9a4a3c'),
+    haze: haze, hazeDark: atmoTint(haze, '#6e675c'), hazeRed: atmoTint(haze, '#7a2a22'),
+    dust: dust, dustDark: atmoTint(dust, '#d8c8a0')
+  };
+  // pools: fixed arrays, positions in a virtual sky space (CSS px at zoom S0)
+  function pool(n, seed) {
+    var a = [], s = seed >>> 0;
+    function r() { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; }
+    for (var i = 0; i < n; i++) a.push({ x: r() * 4000, y: r() * 4000, k: r(), p: r() * 6.28 });
+    return a;
+  }
+  ATMO.layers = [
+    { name: 'haze', kind: 'haze', factor: 1.3, scale: 5.2, alpha: 0.55, pool: pool(7, 11), drift: 0.6 },
+    { name: 'clouds', kind: 'cloud', factor: 1.45, scale: 2.6, alpha: 1, pool: pool(9, 23), drift: 1 },
+    { name: 'dust', kind: 'dust', factor: 1.6, scale: 1, alpha: 1, pool: pool(46, 37), drift: 1.6 }
+  ];
+}
+// intensity curve: nearly invisible in rounds 1-2, rising with the round
+function atmoLevel(r) { return clamp((r - 1) / 11, 0, 1); }
+function atmoUpdate(dt) {
+  atmoInit();
+  ATMO.time += dt;
+  var w = ATMO.wind; w.t += dt;
+  // slowly shifting wind
+  w.x = 0.9 * Math.cos(w.t * 0.05) + 0.3; w.y = 0.45 * Math.sin(w.t * 0.037);
+}
+function drawAtmosphere() {
+  if (!ATMO.sprites) atmoInit();
+  var lvl = atmoLevel(run.round), deep = clamp((run.round - 7) / 6, 0, 1);
+  var sp = ATMO.sprites, t = ATMO.time;
+  var zf = cam.zoom / S0; // particles scale gently with zoom
+  ATMO.drawn = 0;
+  ctx.save();
+  for (var li = 0; li < ATMO.layers.length; li++) {
+    var L = ATMO.layers[li], pool = L.pool;
+    var img, alpha, count;
+    if (L.kind === 'haze') {
+      img = deep > 0.5 ? sp.hazeRed : lvl > 0.45 ? sp.hazeDark : sp.haze;
+      alpha = (0.025 + 0.16 * lvl + 0.06 * deep) * L.alpha;
+      count = Math.round(3 + 4 * lvl);
+    } else if (L.kind === 'cloud') {
+      img = deep > 0.5 ? sp.cloudRed : lvl > 0.45 ? sp.cloudDark : sp.cloud;
+      alpha = 0.035 + 0.17 * lvl + 0.05 * deep;
+      count = Math.round(3 + 6 * lvl);
+    } else {
+      img = sp.dust;
+      alpha = 0.12 + 0.3 * lvl;
+      count = Math.round(14 + 32 * lvl);
+    }
+    var wx = ATMO.wind.x * L.drift * 14, wy = ATMO.wind.y * L.drift * 14; // px/s
+    // tile period: a bit larger than the screen so wrapping happens off-screen
+    var periodX = W + 420, periodY = H + 420;
+    for (var i = 0; i < count && i < pool.length; i++) {
+      var q = pool[i];
+      var sx = q.x + wx * t - cam.x * cam.zoom * L.factor;
+      var sy = q.y + wy * t - cam.y * cam.zoom * L.factor;
+      sx = ((sx + 210) % periodX + periodX) % periodX - 210;
+      sy = ((sy + 210) % periodY + periodY) % periodY - 210;
+      var size;
+      if (L.kind === 'dust') {
+        size = (2.2 + 2.6 * q.k) * Math.max(0.8, zf);
+        var tw = 0.6 + 0.4 * Math.sin(t * 1.7 + q.p);
+        ctx.globalAlpha = alpha * tw;
+      } else if (L.kind === 'cloud') {
+        size = (150 + 170 * q.k) * L.scale / 2.6 * Math.max(0.75, zf);
+        ctx.globalAlpha = alpha;
+      } else {
+        size = (380 + 260 * q.k) * Math.max(0.75, zf);
+        ctx.globalAlpha = alpha;
+      }
+      ctx.drawImage(img, sx - size / 2, sy - size / 2, size, size * (L.kind === 'cloud' ? 0.62 : 1));
+      ATMO.drawn++;
+    }
+  }
+  ctx.restore();
+  ctx.globalAlpha = 1;
+}
+
 function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.globalAlpha = 1;
@@ -3675,6 +3840,7 @@ function draw() {
   ctx.stroke();
 
   drawWorld();
+  drawAtmosphere(); // v5.3 parallax sky layer, above the fight but under arrows and HUD
   drawArrow();
   if (SHOW_RADAR) drawRadar(); // radar kept but hidden while SHOW_RADAR is false
   drawControls();
@@ -3794,28 +3960,20 @@ function drawHud() {
   var x = 12, y = 14;
   ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 4, y - 4, 150, 34);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
-  ctx.fillText(P.wpn.desync > 0.5 ? 'OUT OF SYNC' : 'SWING POWER', x, y + 9);
+  // swing power remains a visual meter only
   var pw = clamp(Math.max(P.axeSpeed, P.off ? P.off.power : 0) / 14, 0, 1);
   ctx.fillStyle = '#3a3028'; ctx.fillRect(x, y + 15, 140, 9);
   ctx.fillStyle = pw > 9.5 / 14 ? '#c8402c' : '#c9a45a'; ctx.fillRect(x, y + 15, 140 * pw, 9);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif';
-  var left = foesLeft();
   ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineJoin = 'round';
-  var hl = 'ROUND ' + run.round + '   ' + left + (left === 1 ? ' ENEMY LEFT' : ' ENEMIES LEFT');
+  var hl = 'ROUND ' + run.round; // v5.3: no enemies-left counter
   ctx.font = 'bold 13px sans-serif'; ctx.strokeText(hl, x, y + 45); ctx.fillText(hl, x, y + 45);
   ctx.font = '11px sans-serif';
-  var yy = y + 61;
-  function line(t) { ctx.strokeText(t, x, yy); ctx.fillText(t, x, yy); yy += 14; }
-  var wl = (P.wpn.def.hands === 2 && !P.armL ? 'Weak: one arm' : '') + (run.best > 1 ? (P.wpn.def.hands === 2 && !P.armL ? '   ' : '') + 'Best: round ' + run.best : '');
-  if (wl) line(wl);
-  var lp = lostList(P), la = A.alive ? lostList(A) : '';
-  if (lp) line('You lost: ' + lp);
-  if (la) line('Foe lost: ' + la);
-  if (P.disc) { ctx.fillStyle = TIERS[P.disc.tier || 0].col; line(TIERS[P.disc.tier || 0].name + ' disc: ' + (gp.connected ? 'R1' : 'DISC button') + ' to hop off'); }
+  // v5.3: no status, injury or enemy information during play
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.2 · seed ' + map.seed + (WEAPON_PICK !== 'axe' ? ' · ' + WEAPON_PICK : '');
+    var vt = 'Bile v5.3';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -3844,7 +4002,7 @@ function drawRoundOver() {
   ctx.fillText(round.text, W / 2, H / 2 - 30, W - 20);
   ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 17px sans-serif';
   var nn = foeCount(round.next);
-  ctx.fillText(won ? 'Next: round ' + round.next + ' - ' + nn + ' enemies' + (foeTough(round.next) > 0 ? ' (tougher)' : '') : esc ? 'Fully healed. Round ' + round.next + ' kept.' : 'You reached round ' + run.round, W / 2, H / 2 + 4, W - 20);
+  ctx.fillText(won ? 'Next: round ' + round.next : esc ? 'Round ' + round.next : 'You reached round ' + run.round, W / 2, H / 2 + 4, W - 20);
   ctx.font = '13px sans-serif'; ctx.globalAlpha = 0.85;
   ctx.fillText('Best: round ' + Math.max(run.best, run.round), W / 2, H / 2 + 26);
   if (round.newBest && !won && !esc) {
@@ -4725,7 +4883,7 @@ function updateWorld(dt) {
       if (f.lastBy && f.lastBy.ai && simTime - f.lastByT < 6) f.lastBy.ai.hunter = f.lastBy.ai.hunter || f.ai.hunter;
       if (f.ai.hunter) { var nh = foes.filter(alive)[0]; if (nh) nh.ai.hunter = true; }
       if (!f.escaped && f.armR && map.picks.length < 12 && !f.falling && f.wpn.key !== 'axe') dropPick(f.x, f.y, f.wpn.key, null);
-      if (!f.escaped && foesLeft() > 0) say((f.lastBy && f.lastBy.isAI && simTime - f.lastByT < 6 ? 'ENEMY KILLED ENEMY' : 'ENEMY DOWN') + ' - ' + foesLeft() + ' LEFT', 1.8);
+      if (!f.escaped && foesLeft() > 0) say(f.lastBy && f.lastBy.isAI && simTime - f.lastByT < 6 ? 'ENEMY KILLED ENEMY' : 'ENEMY DOWN', 1.8);
     }
   }
   chooseFocus();
@@ -4743,11 +4901,7 @@ function drawBanner() {
   var y = H * 0.32;
   ctx.font = 'bold ' + Math.round(Math.min(W, H) * 0.1) + 'px sans-serif';
   ctx.strokeText('ROUND ' + run.round, W / 2, y); ctx.fillStyle = '#f4e8c8'; ctx.fillText('ROUND ' + run.round, W / 2, y);
-  ctx.font = 'bold 16px sans-serif'; ctx.lineWidth = 4;
-  var t = n + (n === 1 ? ' enemy' : ' enemies, every one for themselves') + (foeTough(run.round) > 0 ? ' (tougher)' : '');
-  ctx.strokeText(t, W / 2, y + 28, W - 20); ctx.fillText(t, W / 2, y + 28, W - 20);
-  var u = UNLOCK_TXT[run.round];
-  if (u) { ctx.font = '14px sans-serif'; ctx.fillStyle = '#e0c890'; ctx.strokeText(u, W / 2, y + 50); ctx.fillText(u, W / 2, y + 50); }
+  // v5.3: no enemy count and no island label; the round number is all the banner says
   ctx.restore();
 }
 
@@ -4919,6 +5073,7 @@ function frame(now) {
   if (!ready) return;
   var n = 2, h = dt / n;
   try { for (var i = 0; i < n; i++) update(h); sndWatch(dt); } catch (e) { reportError('update', e); }
+  try { atmoUpdate(dt); } catch (e) { reportError('atmosphere', e); }
   if (ctx.isContextLost ? ctx.isContextLost() : ctxLost) return;
   if (terrDirty && now - lastRebuild > 1000) { terrDirty = false; lastRebuild = now; try { buildTerrain(); } catch (e) { reportError('terrain rebuild', e); } }
   try { draw(); } catch (e) { reportError('draw', e); try { resetCtx(); } catch (x) {} }
@@ -4937,6 +5092,7 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v53: { atmo: function () { return ATMO; }, level: atmoLevel, cam: cam },
   v52: { spots: updateSpots, sight: sightBlock, onScreen: onScreenPt, curve: foeCurve, count: foeCount, tough: foeTough, suits: SUITS, heroes: HEROES, unlock: WPN_UNLOCK, allowed: weaponAllowed, carry: function () { return run.carry; }, end: endRound },
   v51: { run: run, foes: function () { return foes; }, all: function () { return all; }, setRound: function (r, s) { run.round = r; startRound(s === undefined ? randomSeed() : s); },
     next: nextRound, kill: kill, mount: mountDisc, blood: blood, drip: addDrip, bleed: bleed, hasShield: hasShield, diff: islandDiff, tiers: TIERS,
