@@ -79,6 +79,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|sword|daggers|sickle|flail|maul|zweihander|lance`, and `?god=1` *(queued)*.
 
 ## Queued for the next build (not built yet)
+0. **Bug fix first:** walls, trees and rocks block weapons. No hitting people through walls.
 1. Shield takes two heavy hits and heals; flail stagger; maul knockback.
 2. Two-handed weapons weaken after losing an arm.
 3. New one-handed axe; today's axe becomes the two-handed battle axe.
