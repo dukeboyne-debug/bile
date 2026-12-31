@@ -31,7 +31,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 | Dueling sword | 1 + shield | Fun all-rounder. Needs full arm extension on the thrust. |
 | Daggers | 2 (twin) | Speed demon (+15% walking speed). Full reach turns them into a blender. Gets behind people. |
 | Sickle | 1 + shield | Hooks around shields and yanks riders off discs. |
-| Flail | 1 + shield | Whirlwind. Wraps around shields, can break them, staggers on a hit. |
+| Flail | 1 + shield | Whirlwind. Wraps around shields and staggers on a hit. Cracks shields (two solid hits to break), never one-shots them. |
 | Maul | 2 | Devastating and slow. A clean hit knocks people back into water, pits or lava. A miss leaves you wide open. |
 | Zweihander | 2 | A sweeper and basher with a weak stab by design. Shines on a disc. |
 | Lance | 1 + shield | A disc weapon. |
@@ -46,8 +46,8 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - A shallow curved plank seen edge-on, blocking only from the front.
 - Holding shield puts it across your front. Attacking swings it out to the side and leaves you open.
 - Light weapons and glancing hits only knock it aside for a moment; a glance never breaks it.
-- A full-power, square hit from a blunt weapon (maul or flail) busts it in one blow.
-- A solid hit from the zweihander or two-handed axe cracks it, and a second solid hit within about 2 seconds breaks it. Back off and the crack heals.
+- Only a full-power, square hit from the maul busts it in one blow.
+- A solid hit from the flail, zweihander or two-handed axe cracks it, and a second solid hit within about 2 seconds breaks it. Back off and the crack heals.
 
 ## Discs
 - Rare and worth fighting over: always 2 blue for jousting, then yellow, then red at higher rounds. Never more than 4.
@@ -82,7 +82,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Queued for the next build (not built yet)
 0. **Bug fix first:** walls, trees and rocks block weapons. No hitting people through walls.
-1. Shield: a full-power maul or flail hit busts it in one blow, other heavy weapons crack it and need two solid hits, glances never break it, and cracks heal; flail stagger; maul knockback.
+1. Shield: a full-power maul hit busts it in one blow; flail, zweihander and big axe crack it and need two solid hits, glances never break it, and cracks heal; flail stagger; maul knockback.
 2. Two-handed weapons weaken after losing an arm.
 3. New one-handed axe; today's axe becomes the two-handed battle axe.
 4. Full thrust extension for the sword and daggers.
