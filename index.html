@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.9.3</title>
+<title>Bile v6.0</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.9.3 -->
+<!-- Bile v6.0 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -48,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.9.3 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v6.0 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -190,7 +190,6 @@ function obsRadius(o) { return o.kind === 'wall' ? Math.hypot(o.hw, o.hh) : o.r;
 
 // signed distance to coastline, positive on land (grid lookup, bilinear)
 function coastSD(px, py) {
-  if(map.homage)return Math.min(map.bx-Math.abs(px),map.by-Math.abs(py));
   var g = map.grid; if (!g) return 10;
   var fx = (px - g.x0) / g.cell, fy = (py - g.y0) / g.cell;
   if (fx < 0 || fy < 0 || fx > g.nx - 1.001 || fy > g.ny - 1.001) return -99;
@@ -1272,11 +1271,7 @@ map.diff = islandDiff(run.round);
   // v2 arena area = 4 screen areas; island ~3x that
   map.v2Area = Math.PI * (W / S0) * (H / S0);
   var target = map.v2Area * 3 * 2; // v4: twice the v3 island area
-  var c;
-  if(map.homage) {
-    var hx=run.round===1?20:26+rr(-1,1),hy=run.round===1?15:19.5+rr(-.7,.7);
-    c={pts:[{x:-hx,y:-hy},{x:hx,y:-hy},{x:hx,y:hy},{x:-hx,y:hy}],bx:hx,by:hy};
-  } else c=makeCoast(target);
+  var c = makeCoast(target); // v6.0: homage rounds use the same large irregular island shape
   map.coast = c.pts; map.bx = c.bx; map.by = c.by; map.rx = c.bx; map.ry = c.by;
   map.area = polyArea(c.pts);
   buildGrid();
@@ -1439,50 +1434,64 @@ placeV51();
 }
 // ---------- v5.9.3: bounded old-video-game arenas for rounds 1 and 2 ----------
 function layoutHomage() {
-  var hx=map.bx,hy=map.by,R=portalZoneR();
+  var R=portalZoneR();
+  var view=Math.hypot(W,H)/S0; // one screen diagonal in world units
+  var need=Math.max(view*1.2,30);
+  function central(p,margin){return coastSD(p.x,p.y)>margin&&Math.hypot(p.x/map.bx,p.y/map.by)<.62;}
+  var best=null,bd=-1;
+  for(var t=0;t<900;t++) {
+    var a={x:rr(-map.bx,map.bx),y:rr(-map.by,map.by)};
+    if(!central(a,10))continue;
+    var b={x:rr(-map.bx,map.bx),y:rr(-map.by,map.by)};
+    if(!central(b,10))continue;
+    var d=Math.hypot(a.x-b.x,a.y-b.y);
+    if(d>bd){bd=d;best=[a,b];}
+    if(bd>=need&&t>200)break;
+  }
+  if(!best)best=[{x:-need/2,y:0},{x:need/2,y:0}];
+  var sp=best;
+  if(sp[0].x>sp[1].x)sp=[sp[1],sp[0]];
+  map.spawns=sp;
+  map.reach=connGrid();
   function spot(margin,exclude,gap) {
-    for(var t=0;t<200;t++) {
-      var p={x:rr(-hx+margin,hx-margin),y:rr(-hy+margin,hy-margin)},ok=true;
+    for(var t=0;t<300;t++) {
+      var p={x:rr(-map.bx,map.bx),y:rr(-map.by,map.by)};
+      if(coastSD(p.x,p.y)<margin)continue;
+      var ok=true;
       for(var i=0;i<exclude.length;i++)if(Math.hypot(p.x-exclude[i].x,p.y-exclude[i].y)<gap){ok=false;break;}
       if(ok)return p;
     }
     return null;
   }
-  var sp,portal,heals=[];
-  if(run.round===1) {
-    sp=[{x:-13,y:1},{x:13,y:-1}];
-    portal={x:0,y:-7};
-    heals=[{x:-4,y:8},{x:8,y:7}];
-  } else {
-    sp=[{x:-hx+rr(5,8),y:rr(-hy*.55,hy*.55)},{x:hx-rr(5,8),y:rr(-hy*.55,hy*.55)}];
-    portal=spot(R+1,sp,R+7)||{x:0,y:0};
-    var n=rnd()<.5?2:3;
-    for(var i=0;i<n;i++) {
-      var h=spot(3,sp.concat([portal],heals),7)||spot(3,sp.concat([portal],heals),4);
-      if(h)heals.push(h);
-    }
+  var po=map.portals[0];
+  if(po&&(coastSD(po.x,po.y)<R*.5+3||Math.min(Math.hypot(po.x-sp[0].x,po.y-sp[0].y),Math.hypot(po.x-sp[1].x,po.y-sp[1].y))<10)) {
+    var np=spot(R*.5+3,sp,12); if(np){po.x=np.x;po.y=np.y;}
   }
-  map.spawns=sp;
-  map.reach=connGrid();
-  map.portals[0].x=portal.x;map.portals[0].y=portal.y;
-  map.heals=heals.map(function(h){return {x:h.x,y:h.y,used:false,hp:3,maxHp:3,hitCd:0,broken:false};});
+  var heals=(map.heals||[]).filter(function(h){return coastSD(h.x,h.y)>3;});
+  while(heals.length<2){var h=spot(4,sp.concat(heals),10);if(!h)break;heals.push({x:h.x,y:h.y,used:false,hp:3,maxHp:3,hitCd:0,broken:false});}
+  map.heals=heals;
   map.homageGlitchMusic=0;
 }
-function boundHomage(o,m) {
+function homageInside(o,m) {
   if(!o)return;
-  var x=map.bx-m,y=map.by-m;
-  if(o.x>x){o.x=x;if(o.vx>0)o.vx=0;}
-  else if(o.x< -x){o.x=-x;if(o.vx<0)o.vx=0;}
-  if(o.y>y){o.y=y;if(o.vy>0)o.vy=0;}
-  else if(o.y< -y){o.y=-y;if(o.vy<0)o.vy=0;}
+  var sd=coastSD(o.x,o.y);
+  if(sd>=m)return;
+  var e=.5,gx=coastSD(o.x+e,o.y)-coastSD(o.x-e,o.y),gy=coastSD(o.x,o.y+e)-coastSD(o.x,o.y-e);
+  var gl=Math.hypot(gx,gy);
+  if(gl<1e-4){gx=-o.x;gy=-o.y;gl=Math.hypot(gx,gy)||1;}
+  gx/=gl;gy/=gl; // inward
+  for(var k=0;k<4&&coastSD(o.x,o.y)<m;k++){o.x+=gx*(m-coastSD(o.x,o.y)+.02);o.y+=gy*(m-coastSD(o.x,o.y)+.02);}
+  var vn=(o.vx||0)*gx+(o.vy||0)*gy;
+  if(vn<0){o.vx-=1.6*vn*gx;o.vy-=1.6*vn*gy;}
 }
+function boundHomage(o,m) { homageInside(o,m); }
 function boundHomageFighter(f) {
   if(f.disc) {
     boundHomage(f.disc,1.25);
     f.x=f.disc.x;f.y=f.disc.y;f.vx=f.disc.vx;f.vy=f.disc.vy;
   } else boundHomage(f,.95);
-  if(f.falling&&(f.fallWhy==='water'||f.fallWhy==='pit')) {
-    // No edge or pit exists in these arenas.
+  if(f.falling&&f.alive) {
+    // Nothing falls out of the homage field.
     f.falling=false;f.fallWhy=null;
   }
 }
@@ -1496,22 +1505,21 @@ function enforceHomageBounds() {
 }
 function steerAIFromHomageBorder(f,o) {
   var m=f.mv;if(!m||f.testCtl)return;
-  var x=m.x,y=m.y,changed=false;
-  var margin=f.disc?2.2:1.7;
-  if(Math.abs(f.x)>map.bx-margin&&x*f.x>0) {
-    var ax=Math.abs(x);x=-Math.sign(f.x)*.15;
-    if(Math.abs(y)<.25)y=(o&&Math.abs(o.y-f.y)>1?Math.sign(o.y-f.y):(f.y>0?-1:1))*Math.max(.45,ax);
-    changed=true;
-  }
-  if(Math.abs(f.y)>map.by-margin&&y*f.y>0) {
-    var ay=Math.abs(y);y=-Math.sign(f.y)*.15;
-    if(Math.abs(x)<.25)x=(o&&Math.abs(o.x-f.x)>1?Math.sign(o.x-f.x):(f.x>0?-1:1))*Math.max(.45,ay);
-    changed=true;
-  }
-  if(changed) {
-    var l=Math.hypot(x,y),mag=Math.min(1,Math.max(.5,Math.min(1,m.m||.5)));
-    f.mv={x:x/l*mag,y:y/l*mag,m:mag};
-  }
+  var margin=f.disc?3.2:2.4;
+  var sd=coastSD(f.x,f.y);
+  if(sd>margin)return;
+  var e=.5,gx=coastSD(f.x+e,f.y)-coastSD(f.x-e,f.y),gy=coastSD(f.x,f.y+e)-coastSD(f.x,f.y-e);
+  var gl=Math.hypot(gx,gy);if(gl<1e-4)return;
+  gx/=gl;gy/=gl;
+  var out=-(m.x*gx+m.y*gy); // outward component
+  if(out<=0)return;
+  var k=clamp((margin-sd)/margin,0,1);
+  var x=m.x+gx*out*(1+k),y=m.y+gy*out*(1+k);
+  // slide along the edge instead of pressing into it
+  x+=-gy*out*.6*(f.ai&&f.ai.avoidSide||1);y+=gx*out*.6*(f.ai&&f.ai.avoidSide||1);
+  var l=Math.hypot(x,y);if(l<1e-4){x=gx;y=gy;l=1;}
+  var mag=Math.max(.4,Math.min(1,m.m||.5));
+  f.mv={x:x/l*mag,y:y/l*mag,m:mag};
 }
 function drawHomageGridGlitch() {
   if(!map.homage||run.round!==2||!map.decor.grid.length)return;
@@ -1526,8 +1534,8 @@ function drawHomageGridGlitch() {
   var line=visible[(cycle*7)%visible.length],v=line[0]===line[2];
   var c=v?clamp(cam.y+(cycle%3-1)*3,-map.by+3,map.by-3):clamp(cam.x+(cycle%3-1)*3,-map.bx+3,map.bx-3);
   var j=phase<.14?.16:-.10;
-  ctx.save();ctx.beginPath();ctx.rect(-map.bx,-map.by,map.bx*2,map.by*2);ctx.clip();
-  ctx.lineWidth=3/cam.zoom;ctx.strokeStyle='#14F53C';ctx.beginPath();
+  ctx.save();ctx.beginPath();for(var hc=0;hc<map.coast.length;hc++){var hp=map.coast[hc];if(hc===0)ctx.moveTo(hp.x,hp.y);else ctx.lineTo(hp.x,hp.y);}ctx.closePath();ctx.clip();
+  ctx.lineWidth=3/cam.zoom;ctx.strokeStyle='#4AA84E';ctx.beginPath();
   if(v){ctx.moveTo(line[0],c-2.5);ctx.lineTo(line[0],c+2.5);}
   else{ctx.moveTo(c-2.5,line[1]);ctx.lineTo(c+2.5,line[1]);}
   ctx.stroke();
@@ -1539,29 +1547,29 @@ function drawHomageGridGlitch() {
   }
   ctx.restore();
 }
+function homageCoastScreenPath(jx,jy) {
+  ctx.beginPath();
+  for(var i=0;i<map.coast.length;i++){var p=w2s(map.coast[i].x,map.coast[i].y);if(i===0)ctx.moveTo(p.x+jx,p.y+jy);else ctx.lineTo(p.x+jx,p.y+jy);}
+  ctx.closePath();
+}
 function drawHomageOutside() {
   if(!map.homage)return;
-  var a=w2s(-map.bx,-map.by),b=w2s(map.bx,map.by);
+  var jx=0,jy=0,r2=run.round===2;
+  if(r2){jx=Math.round(Math.sin(simTime*37)*1.6+Math.sin(simTime*11.3));jy=Math.round(Math.cos(simTime*31)*1.6);}
   ctx.save();ctx.setTransform(DPR,0,0,DPR,0,0);ctx.globalAlpha=1;
   ctx.fillStyle='#000';ctx.beginPath();
-  ctx.rect(-10,-10,W+20,H+20);ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);
+  ctx.rect(-10,-10,W+20,H+20);
+  for(var i=map.coast.length-1;i>=0;i--){var p=w2s(map.coast[i].x,map.coast[i].y);if(i===map.coast.length-1)ctx.moveTo(p.x+jx,p.y+jy);else ctx.lineTo(p.x+jx,p.y+jy);}
+  ctx.closePath();
   ctx.fill('evenodd');
-  if(run.round===2&&simTime>4) {
-    var t=simTime-4,cycle=Math.floor(t/11),phase=t-cycle*11;
-    if(phase<.22) {
-      // Choose the border nearest the camera so the brief tear is likely to be seen.
-      var ds=[cam.y+map.by,map.by-cam.y,cam.x+map.bx,map.bx-cam.x];
-      var side=ds.indexOf(Math.min.apply(null,ds));
-      ctx.fillStyle='#14F53C';
-      for(var k=0;k<3;k++) {
-        if(side<2) {
-          var yy=side===0?a.y:b.y,xx=Math.round(clamp(W*.5+(cycle%3-1)*90,20,W-60));
-          ctx.fillRect(xx+k*13,yy+(k===1?-4:2),10,3);
-        } else {
-          var x=side===2?a.x:b.x,y=Math.round(clamp(H*.5+(cycle%3-1)*70,20,H-60));
-          ctx.fillRect(x+(k===1?-4:2),y+k*13,3,10);
-        }
-      }
+  if(r2) {
+    // rare single-frame glitches in the black beyond the edge
+    var fr=Math.floor(simTime*60),h=((fr*2654435761)>>>0)/4294967296;
+    if(h<.012) {
+      var h2=((fr*40503+12345)>>>0)/4294967296,h3=((fr*7919+999)>>>0)/4294967296;
+      ctx.fillStyle=h2<.5?'#1d3a22':'#2a2a2a';
+      ctx.fillRect(Math.round(h2*W),Math.round(h3*H),20+Math.round(h*3000),2+Math.round(h2*4));
+      ctx.fillStyle='#17301b';ctx.fillRect(Math.round(h3*W),Math.round(h2*H),3,30+Math.round(h3*60));
     }
   }
   ctx.restore();
@@ -1662,7 +1670,7 @@ function buildTerrain() {
   for (var id = 0; id < cols.length; id++) {
     var sd = g.sd[id];
     if (sd <= 0.3) { cols[id] = -1; continue; }
-    var c1 = map.homage ? [20,245,60] : (REG_COL[g.reg[id]] || REG_COL[5]), c2 = map.homage ? c1 : (REG_COL[g.reg2[id]] || c1), b = g.blend[id];
+    var c1 = map.homage ? [74,168,78] : (REG_COL[g.reg[id]] || REG_COL[5]), c2 = map.homage ? c1 : (REG_COL[g.reg2[id]] || c1), b = g.blend[id];
     var wet = sd < 1.0 ? 0.35 : 0; // wet sand right at the coast
     var rr0 = c1[0] * (1 - b) + c2[0] * b, gg = c1[1] * (1 - b) + c2[1] * b, bb = c1[2] * (1 - b) + c2[2] * b;
     rr0 = rr0 * (1 - wet) + 150 * wet; gg = gg * (1 - wet) + 160 * wet; bb = bb * (1 - wet) + 130 * wet;
@@ -1771,13 +1779,16 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   function offTile(x, y, r) { return x + r < bx0 || x - r > bx1 || y + r < by0 || y - r > by1; }
   if(map.homage) {
     t.fillStyle='#000';t.fillRect(bx0-1,by0-1,bx1-bx0+2,by1-by0+2);
-    t.fillStyle='#14F53C';t.fillRect(-map.bx,-map.by,map.bx*2,map.by*2);
-    t.save();t.beginPath();t.rect(-map.bx,-map.by,map.bx*2,map.by*2);t.clip();
-    t.strokeStyle='rgba(5,45,12,0.62)';t.lineWidth=1.6/ppu;t.beginPath();
+    t.beginPath();for(var hc=0;hc<map.coast.length;hc++){var hp=map.coast[hc];if(hc===0)t.moveTo(hp.x,hp.y);else t.lineTo(hp.x,hp.y);}t.closePath();
+    t.fillStyle='#4AA84E';t.fill();
+    t.save();t.clip();
+    t.strokeStyle='rgba(12,48,16,0.55)';t.lineWidth=1.6/ppu;t.beginPath();
     for(var hg=0;hg<map.decor.grid.length;hg++) {
       var hl=map.decor.grid[hg];t.moveTo(hl[0],hl[1]);t.lineTo(hl[2],hl[3]);
     }
     t.stroke();paintFlowers(t,bx0,by0,bx1,by1);t.restore();
+    t.beginPath();for(var hc2=0;hc2<map.coast.length;hc2++){var hp2=map.coast[hc2];if(hc2===0)t.moveTo(hp2.x,hp2.y);else t.lineTo(hp2.x,hp2.y);}t.closePath();
+    t.strokeStyle='rgba(10,30,12,0.8)';t.lineWidth=2.2/ppu;t.stroke();
     return;
   }
   // deep water base
@@ -1788,7 +1799,7 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   coastPath(); t.strokeStyle = '#2a5a6e'; t.lineWidth = SURF * 2; t.stroke();
   coastPath(); t.strokeStyle = '#3f7a8c'; t.lineWidth = SURF * 1.2; t.stroke();
   coastPath(); t.strokeStyle = '#5a96a4'; t.lineWidth = SURF * 0.5; t.stroke();
-  coastPath(); t.fillStyle = map.homage ? '#14F53C' : '#686e40'; t.fill();
+  coastPath(); t.fillStyle = map.homage ? '#4AA84E' : '#686e40'; t.fill();
   t.save(); coastPath(); t.clip();
   // cells: region tints with blend, precomputed once and merged into same-colour runs
   var cs = g.cell + 0.02;
@@ -1919,7 +1930,6 @@ function freeSpotNear(x, y, m) {
   return null;
 }
 function portalZoneR() {
-  if(map.homage)return Math.min(map.bx,map.by)*.32;
   return Math.min(30, Math.max(10, Math.min(map.rx, map.ry) * 0.8));
 }
 function portalDepth(po, d) {
@@ -1930,7 +1940,6 @@ function portalSlow(u) {
   return 1-0.25*Math.min(1,u/0.08)-0.45*Math.pow(u,2.2);
 }
 function portalGround(x,y) {
-  if(map.homage&&coastSD(x,y)<portalZoneR()+.5)return false;
   return walkable(x,y,2) && coastSD(x,y)>=4 && lakeAt(x,y,2)===0 &&
     reachablePoint(map.reach,{x:x,y:y},1.05);
 }
@@ -1955,13 +1964,13 @@ function portalClutter(x,y) {
 function nextPortalSpot(po) {
   var best=null, bs=Infinity, R=portalZoneR();
   function consider(x,y) {
-    if(Math.hypot(x-po.x,y-po.y)<(map.homage?Math.max(7,R*1.5):Math.max(16,R*0.8))) return;
+    if(Math.hypot(x-po.x,y-po.y)<Math.max(16,R*0.8)) return;
     var nearest=Infinity;
     for(var i=0;i<all.length;i++) {
       var f=all[i]; if(!f.alive) continue;
       nearest=Math.min(nearest,Math.hypot(x-f.x,y-f.y));
     }
-    if(nearest<(map.homage?6:12) || !portalGround(x,y)) return;
+    if(nearest<12 || !portalGround(x,y)) return;
     var sc=portalClutter(x,y)+Math.random()*0.8;
     if(nearest<R+1) sc+=2+(R+1-nearest)/R;
     if(sc<bs){bs=sc;best={x:x,y:y};}
@@ -2275,6 +2284,7 @@ function makeFighter(sp, face, isAI, wkey) {
 }
 
 function startRound(newSeed) {
+  deathCam.on = false; deathCam.lens = [];
   genMap(newSeed);
   if(map.homage&&run.round===1)seedRng(randomSeed());
   var s0 = map.spawns[0], s1 = map.spawns[1];
@@ -2303,7 +2313,7 @@ function inShieldBtn(x, y) { var dx = x - shieldBtn.x, dy = y - shieldBtn.y; ret
 cv.addEventListener('pointerdown', function (e) {
   e.preventDefault();
   try { cv.setPointerCapture(e.pointerId); } catch (err) {}
-  if (round.over && round.t > 0.8) { nextRound(); return; }
+  if (round.over && round.t > 0.8 && deathRestartReady()) { nextRound(); return; }
   if (e.pointerType === 'touch') useTouch = true;
   if (e.pointerType === 'mouse') {
     mouse.x = e.clientX; mouse.y = e.clientY; mouse.has = true;
@@ -2373,7 +2383,7 @@ function togglePause() {
 }
 bindBtn('pause', togglePause);
 bindBtn('reset', function () { paused = false; updatePauseBtn(); resetRun(); });
-bindBtn('newmap', function () { paused = false; updatePauseBtn(); if (round.over) nextRound(); else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } });
+bindBtn('newmap', function () { paused = false; updatePauseBtn(); if (round.over) { if (deathRestartReady()) nextRound(); } else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } });
 function nextRound() { run.round = round.next || run.round; boot(randomSeed()); }
 
 function stickVec(st) {
@@ -2531,9 +2541,9 @@ function pollGamepad() {
   if (dis && !gp.prevDis) requestDismount(P);
   gp.prevDis = dis;
   var nm = btn(9); // Options / Start -> pause
-  if (nm && !gp.prevNew) { if (round.over) nextRound(); else togglePause(); }
+  if (nm && !gp.prevNew) { if (round.over) { if (deathRestartReady()) nextRound(); } else togglePause(); }
   var go = btn(0); // Cross continues from the end screen
-  if (go && !gp.prevGo && round.over && round.t > 0.8) nextRound();
+  if (go && !gp.prevGo && round.over && round.t > 0.8 && deathRestartReady()) nextRound();
   gp.prevGo = go;
   gp.prevNew = nm;
   var anyBtn = false;
@@ -3208,7 +3218,7 @@ function startDecapGore(v,att,dx,dy,d,sp) {
   var ha=v.visHead===undefined?v.face:v.visHead;
   head.a=ha;
   var side=dx/d, sy=dy/d;
-  var cols=v.isAI?{suit:v.suit||'#4d5560',accent:v.accent||'#fff4cf'}:{suit:HEROES[v.hero||0].suit,accent:HEROES[v.hero||0].trim};
+  var cols=v.isAI?{suit:v.suit||'#4d5560',accent:v.accent||'#3a332a'}:{suit:HEROES[v.hero||0].suit,accent:'#4a1614'};
   parts.push({kind:'helmet',x:head.x,y:head.y,
     vx:side*sp*.45-sy*5.5+att.vx*.2,vy:sy*sp*.45+side*5.5+att.vy*.2,
     a:ha,w:13,r:.46,skin:cols.suit,accent:cols.accent});
@@ -3351,9 +3361,10 @@ function startFall(f, why) {
   if (f.disc) { f.disc.rider = null; f.disc = null; }
   if (why === 'water') rings.push({ x: f.x, y: f.y, t: 0, kind: 'water' });
   if (why === 'water') sndAt(f, 'splash'); else if (why === 'lava') sndAt(f, 'lava'); else sndAt(f, 'whistle');
+  deathSoundFor(f);
   f.vx = 0; f.vy = 0;
 }
-function kill(f) { if (GOD && f === P) return; if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
+function kill(f) { if (GOD && f === P) return; if (f.alive && !f.falling) { f.alive = false; f.dead = true; if (f.head) deathSoundFor(f); } }
 
 function sever(v, name, p, hx, hy, att) {
   if (GOD && v === P) return;
@@ -3362,7 +3373,7 @@ function sever(v, name, p, hx, hy, att) {
   var sp = Math.min(att.axeSpeed, 14) * 0.55 + 2;
   parts.push({ kind: name, x: p.x, y: p.y, vx: dx / d * sp + att.vx * 0.3, vy: dy / d * sp + att.vy * 0.3, a: Math.random() * 6, w: (Math.random() - 0.5) * 18, r: p.r, skin: v.isAI ? '#b9a58c' : '#d8c3a5' });
   splash(p.x, p.y, 16, true);
-  if (name === 'head') { kill(v); startDecapGore(v,att,dx,dy,d,sp); sndAt(v, 'decap'); } else sndAt(v, 'chop');
+  if (name === 'head') { kill(v); startDecapGore(v,att,dx,dy,d,sp); sndAt(v, 'decap'); if (!v.head) deathSnd(v, 'gurgle'); } else sndAt(v, 'chop');
 }
 
 function knock(v, nx, ny, imp) {
@@ -3698,7 +3709,7 @@ function hazardAhead(f, dx, dy, dist) {
   for (var s = 0.8; s <= dist; s += 0.8) {
     var x = f.x + dx * s, y = f.y + dy * s;
     if(map.homage) {
-      if(Math.abs(x)>map.bx-.95+.001||Math.abs(y)>map.by-.95+.001)return true;
+      if(coastSD(x,y)<1.0)return true;
     } else if (!walkable(x, y, 0.9)) return true;
   }
   return false;
@@ -4193,8 +4204,202 @@ function collideObstacles(f) {
   }
 }
 
+
+// ---------- v6.0: player death camera, lens blood, death sounds, edge hum ----------
+var deathCam = { on: false, kind: null, t: 0, x: 0, y: 0, z: 1, lens: [], lensT: 0 };
+var DEATH_WAIT = 3.0;
+function deathRestartReady() { return !deathCam.on || round.t > DEATH_WAIT; }
+function beginDeathCam() {
+  var kind = !P.head ? 'behead' : (P.fallWhy === 'pit' || P.fallWhy === 'lava' || P.fallWhy === 'water') ? P.fallWhy : 'other';
+  deathCam = { on: true, kind: kind, t: 0, x: cam.x, y: cam.y, z: cam.zoom, z0: cam.zoom, lens: [], lensT: 0 };
+  if (kind === 'behead') deathSnd(P, 'gurgle');
+}
+function updateDeathCam(dt) {
+  if (!deathCam.on) return;
+  deathCam.t += dt;
+  var t = deathCam.t, k = deathCam.kind;
+  if (k === 'pit' || k === 'lava' || k === 'water') {
+    // follow the body down: pit plunges fast, liquids sink slowly
+    var rate = k === 'pit' ? 7 : 1.1;
+    var e = 1 - Math.exp(-rate * dt);
+    deathCam.x += (P.x - deathCam.x) * e; deathCam.y += (P.y - deathCam.y) * e;
+    var zt = k === 'pit' ? 3.2 : 2.0;
+    deathCam.z += (deathCam.z0 * zt - deathCam.z) * (1 - Math.exp(-(k === 'pit' ? 5 : 0.8) * dt));
+  } else {
+    // slow descent toward the body / neck
+    var ba = P.visBody === undefined ? P.face : P.visBody;
+    var nx = P.x + Math.cos(ba) * (k === 'behead' ? 0.3 : 0), ny = P.y + Math.sin(ba) * (k === 'behead' ? 0.3 : 0);
+    var e2 = 1 - Math.exp(-0.55 * dt);
+    deathCam.x += (nx - deathCam.x) * e2; deathCam.y += (ny - deathCam.y) * e2;
+    deathCam.z += (deathCam.z0 * 3.4 - deathCam.z) * (1 - Math.exp(-0.45 * dt));
+  }
+  cam.x = deathCam.x; cam.y = deathCam.y; cam.zoom = deathCam.z;
+  if (k === 'behead') {
+    // ridiculous spray: keep the neck pumping hard
+    for (var i = 0; i < goreEvents.length; i++) {
+      var g = goreEvents[i];
+      if (g.v === P) { g.t = Math.min(g.t, 1.2); if (g.jet <= 0 && g.next > g.t + 0.2) g.next = g.t + 0.2; g.strength = Math.max(g.strength || 0, 1); }
+    }
+    // lens drops accumulate and run
+    deathCam.lensT += dt * (4 + t * 5);
+    while (deathCam.lensT >= 1 && deathCam.lens.length < 260) {
+      deathCam.lensT--;
+      deathCam.lens.push({ x: Math.random() * W, y: Math.random() * H, r: 3 + Math.random() * 14, vy: 8 + Math.random() * 40, run: Math.random() < 0.45 });
+    }
+    for (var j = 0; j < deathCam.lens.length; j++) { var d = deathCam.lens[j]; if (d.run) { d.y += d.vy * dt; d.vy += 30 * dt; } }
+  }
+}
+function drawDeathCam() {
+  if (!deathCam.on) return;
+  var t = deathCam.t, k = deathCam.kind;
+  ctx.save(); ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (k === 'pit') {
+    ctx.fillStyle = 'rgba(0,0,0,' + clamp(t / 1.1, 0, 0.96) + ')'; ctx.fillRect(0, 0, W, H);
+  } else if (k === 'lava') {
+    var g1 = ctx.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, Math.max(W, H) * 0.7);
+    g1.addColorStop(0, 'rgba(255,120,30,' + clamp(t / 4, 0, 0.75) + ')'); g1.addColorStop(1, 'rgba(120,20,0,' + clamp(t / 3, 0, 0.9) + ')');
+    ctx.fillStyle = g1; ctx.fillRect(0, 0, W, H);
+  } else if (k === 'water') {
+    ctx.fillStyle = 'rgba(6,22,48,' + clamp(t / 4.5, 0, 0.92) + ')'; ctx.fillRect(0, 0, W, H);
+  } else if (k === 'behead') {
+    ctx.fillStyle = '#a30d12';
+    for (var i = 0; i < deathCam.lens.length; i++) {
+      var d = deathCam.lens[i];
+      ctx.globalAlpha = 0.88;
+      ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2); ctx.fill();
+      if (d.run) { ctx.fillRect(d.x - d.r * 0.35, d.y - d.r * 3.2, d.r * 0.7, d.r * 3.2); }
+    }
+    var cover = clamp((t - 4.5) / 3.5, 0, 1);
+    if (cover > 0) { ctx.globalAlpha = cover; ctx.fillStyle = '#9e0b10'; ctx.fillRect(0, 0, W, H); }
+  }
+  ctx.restore(); ctx.globalAlpha = 1;
+}
+
+// synthesized death sounds (no recordings)
+var deathScreamIx = 0;
+function deathVoice(o) {
+  // formant-style scream: sawtooth glottal source through two bandpass formants
+  var c = SFX.ctx, t = c.currentTime + (o.delay || 0);
+  var src = c.createOscillator(); src.type = 'sawtooth';
+  src.frequency.setValueAtTime(o.f0, t);
+  src.frequency.linearRampToValueAtTime(o.f1 || o.f0, t + o.dur * 0.5);
+  src.frequency.linearRampToValueAtTime(o.f2 || o.f1 || o.f0, t + o.dur);
+  var vib = c.createOscillator(), vg = c.createGain();
+  vib.frequency.value = o.vib || 6; vg.gain.value = o.vibDepth || 12;
+  vib.connect(vg); vg.connect(src.frequency);
+  var g = c.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(o.vol, t + 0.05);
+  if (o.fade) {
+    g.gain.exponentialRampToValueAtTime(o.vol * 0.5, t + o.dur * 0.35);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  } else g.gain.setValueAtTime(o.vol, t + o.dur * 0.75), g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+  var sum = c.createGain();
+  [o.F1 || 750, o.F2 || 1250].forEach(function (F, i) {
+    var bp = c.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = F; bp.Q.value = 5;
+    var fg = c.createGain(); fg.gain.value = i ? 0.6 : 1;
+    src.connect(bp); bp.connect(fg); fg.connect(sum);
+  });
+  sum.connect(g);
+  var tail = o.echo ? o.dur + 1.2 : o.dur;
+  connectSfx(g, { dur: tail });
+  if (o.echo) {
+    var dl = c.createDelay(1.5); dl.delayTime.value = 0.23;
+    var fb = c.createGain(); fb.gain.value = 0.42;
+    var eg = c.createGain(); eg.gain.value = 0.55;
+    g.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(eg);
+    connectSfx(eg, { dur: tail });
+    setTimeout(function () { try { dl.disconnect(); fb.disconnect(); eg.disconnect(); } catch (e) {} }, (tail + 1) * 1000);
+  }
+  src.start(t); src.stop(t + o.dur + 0.02); vib.start(t); vib.stop(t + o.dur + 0.02);
+  track(src); track(vib);
+}
+function deathSnd(src, name) {
+  if (!sfxReady()) return;
+  var sp = spatialAudio(src);
+  if (sp.gain < 0.02) return;
+  var c = SFX.ctx, now = c.currentTime, bus = null;
+  for (var i = 0; i < sfxBuses.length; i++) if (sfxBuses[i].until <= now) { bus = sfxBuses[i]; break; }
+  if (!bus && sfxBuses.length < 16) {
+    var g = c.createGain(), pan = makePanner(c);
+    g.connect(pan); pan.connect(SFX.master);
+    bus = { g: g, pan: pan, until: 0 }; sfxBuses.push(bus);
+  }
+  if (!bus) return;
+  bus.g.gain.setValueAtTime(Math.min(1, sp.gain * 1.2), now);
+  setPan(bus.pan, sp.pan);
+  bus.until = now + 0.05;
+  var prev = sfxBus; sfxBus = bus;
+  try {
+    if (name === 'gurgle') {
+      for (var q = 0; q < 7; q++) tone({ wave: 'sine', f0: 150 + Math.random() * 90, f1: 60 + Math.random() * 30, dur: 0.16, vol: 0.35, delay: q * 0.13 });
+      for (var h = 0; h < 7; h++) nBurst({ f0: 2600, f1: 1400, dur: 0.2, vol: 0.22 * (1 - h * 0.1), delay: 0.1 + h * 0.55, atk: 0.03 });
+    } else if (name === 'lavaScream') {
+      deathVoice({ f0: 420, f1: 640, f2: 300, dur: 1.5, vol: 0.5, F1: 850, F2: 1400, vib: 8, vibDepth: 25 });
+      nBurst({ type: 'lowpass', f0: 1800, f1: 400, dur: 1.2, vol: 0.25, delay: 0.1 });
+    } else if (name === 'drown') {
+      for (var b = 0; b < 12; b++) tone({ wave: 'sine', f0: 300 + Math.random() * 500, f1: 700 + Math.random() * 600, dur: 0.08 + Math.random() * 0.06, vol: 0.22, delay: b * 0.11 + Math.random() * 0.05 });
+      for (var gg = 0; gg < 4; gg++) tone({ wave: 'triangle', f0: 120, f1: 70, dur: 0.3, vol: 0.25, delay: 0.2 + gg * 0.35 });
+    } else if (name === 'pitScream') {
+      deathVoice({ f0: 520, f1: 700, f2: 380, dur: 1.6, vol: 0.55, F1: 800, F2: 1300, vib: 7, vibDepth: 20, fade: true, echo: true });
+    } else {
+      var v = deathScreamIx++ % 5;
+      var V = [
+        { f0: 300, f1: 520, f2: 260, dur: 0.9, F1: 700, F2: 1200, vib: 9 },
+        { f0: 600, f1: 900, f2: 500, dur: 0.7, F1: 950, F2: 1800, vib: 12 },
+        { f0: 220, f1: 260, f2: 140, dur: 1.2, F1: 600, F2: 1000, vib: 5 },
+        { f0: 480, f1: 300, f2: 620, dur: 1.0, F1: 800, F2: 1500, vib: 14 },
+        { f0: 380, f1: 760, f2: 200, dur: 0.8, F1: 1100, F2: 2100, vib: 10 }
+      ][v];
+      V.vol = 0.5; V.vibDepth = 18;
+      deathVoice(V);
+    }
+  } finally { sfxBus = prev; }
+}
+function deathSoundFor(f) {
+  if (!f) return;
+  if (!f.head) return; // beheaded: gurgle handled below, no voice
+  if (f.falling) {
+    if (f.fallWhy === 'lava') deathSnd(f, 'lavaScream');
+    else if (f.fallWhy === 'water') deathSnd(f, 'drown');
+    else deathSnd(f, 'pitScream');
+    return;
+  }
+  deathSnd(f, 'scream');
+}
+
+// living border hum: low, directional, louder near the edge
+var edgeHum = { osc: null, gain: null, pan: null };
+function updateEdgeHum() {
+  if (!SFX.ctx || SFX.ctx.state !== 'running') return;
+  var on = map && map.homage && !SFX.muted && !paused && P;
+  if (!edgeHum.osc) {
+    if (!on) return;
+    var c = SFX.ctx;
+    edgeHum.osc = c.createOscillator(); edgeHum.osc.type = 'sine'; edgeHum.osc.frequency.value = 46;
+    var o2 = c.createOscillator(); o2.type = 'sine'; o2.frequency.value = 69.5;
+    edgeHum.gain = c.createGain(); edgeHum.gain.gain.value = 0;
+    var g2 = c.createGain(); g2.gain.value = 0.35;
+    edgeHum.pan = makePanner(c);
+    edgeHum.osc.connect(edgeHum.gain); o2.connect(g2); g2.connect(edgeHum.gain);
+    edgeHum.gain.connect(edgeHum.pan); edgeHum.pan.connect(SFX.master);
+    edgeHum.osc.start(); o2.start();
+  }
+  var lvl = 0, pan = 0;
+  if (on) {
+    var sd = coastSD(P.x, P.y);
+    var near = clamp(1 - sd / 22, 0, 1);
+    lvl = 0.012 + 0.11 * near * near;
+    var e = 0.6, gx = coastSD(P.x + e, P.y) - coastSD(P.x - e, P.y);
+    pan = clamp(-gx * 0.6, -0.9, 0.9); // outward direction is -gradient
+  }
+  var now = SFX.ctx.currentTime;
+  edgeHum.gain.gain.setTargetAtTime(lvl, now, 0.25);
+  setPan(edgeHum.pan, pan, now);
+}
 function endRound(winner, text) {
   if (round.over) return;
+  var playerDied = !!P && !alive(P) && winner !== 'ep';
   round.over = true; round.t = 0; round.winner = winner; round.text = text;
   if (winner === 'p') score.p++; else if (winner === 'a') score.a++;
   round.next = winner === 'p' ? run.round + 1 : winner === 'ep' ? run.round : 1;
@@ -4203,6 +4408,7 @@ function endRound(winner, text) {
   round.newBest = false;
   if (winner === 'p' || winner === 'ep') saveBest(round.next);
   else if (run.round > run.best) { round.newBest = true; saveBest(run.round); }
+  if (playerDied) beginDeathCam();
 }
 
 function update(dt) {
@@ -4212,6 +4418,7 @@ function update(dt) {
     round.t += dt;
     // let falls finish animating
     for (var fi = 0; fi < all.length; fi++) if (all[fi].falling && all[fi].alive) stepFighter(all[fi], dt);
+    if (deathCam.on && P.falling) P.fallT = Math.min(P.fallT, P.fallWhy === 'pit' ? 0.55 : 0.62);
     if (round.winner === 'p' && round.t > 3.2) nextRound();
   } else updateWorld(dt);
   updateGore(dt);
@@ -4233,6 +4440,7 @@ for (var i = 0; i < parts.length; i++) {
   if (!round.over) { updateExhaust(); updateSpray(dt); }
   if(map.homage)enforceHomageBounds();
   updateCam(dt);
+  updateDeathCam(dt);
   updatePortalSeen();
   for (var mi = msgs.length - 1; mi >= 0; mi--) { msgs[mi].t += dt; if (msgs[mi].t > msgs[mi].dur) msgs.splice(mi, 1); }
 }
@@ -4702,6 +4910,42 @@ function circle(x, y, r, fill, stroke, lw) {
   if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.stroke(); }
 }
 
+// v6.0: simple worn markings, drawn in body space (front is +x)
+function drawArmorMark(m, col) {
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(-.1, 0, .60, .93, 0, 0, Math.PI * 2); ctx.clip();
+  ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineCap = 'round';
+  m = m % 8;
+  if (m === 0) { // worn band across the chest
+    ctx.globalAlpha *= .8; ctx.lineWidth = .2;
+    ctx.beginPath(); ctx.moveTo(-.25, -.95); ctx.lineTo(.05, .95); ctx.stroke();
+  } else if (m === 1) { // rune: a stem with two strokes
+    ctx.globalAlpha *= .85; ctx.lineWidth = .09;
+    ctx.beginPath(); ctx.moveTo(-.1, -.42); ctx.lineTo(-.1, .42);
+    ctx.moveTo(-.1, -.2); ctx.lineTo(.3, -.42); ctx.moveTo(-.1, .12); ctx.lineTo(.3, -.1); ctx.stroke();
+  } else if (m === 2) { // scratches
+    ctx.globalAlpha *= .75; ctx.lineWidth = .06;
+    for (var k = 0; k < 3; k++) { ctx.beginPath(); ctx.moveTo(-.45 + k * .12, -.55 + k * .3); ctx.lineTo(-.05 + k * .12, -.2 + k * .3); ctx.stroke(); }
+  } else if (m === 3) { // half-blackened tabard
+    ctx.globalAlpha *= .7;
+    ctx.fillRect(-.75, 0, 1.4, 1.0);
+    ctx.globalAlpha *= .8; ctx.fillRect(-.3, -1, .22, 2);
+  } else if (m === 4) { // two worn bands
+    ctx.globalAlpha *= .75; ctx.lineWidth = .13;
+    ctx.beginPath(); ctx.moveTo(-.5, -.95); ctx.lineTo(-.5, .95); ctx.moveTo(.2, -.95); ctx.lineTo(.2, .95); ctx.stroke();
+  } else if (m === 5) { // ring rune
+    ctx.globalAlpha *= .85; ctx.lineWidth = .08;
+    ctx.beginPath(); ctx.arc(-.08, 0, .3, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-.08, -.3); ctx.lineTo(-.08, -.62); ctx.stroke();
+  } else if (m === 6) { // split: one dark half
+    ctx.globalAlpha *= .6;
+    ctx.fillRect(-.75, -1, .62, 2);
+  } else { // player's worn cross strap
+    ctx.globalAlpha *= .7; ctx.lineWidth = .16;
+    ctx.beginPath(); ctx.moveTo(-.6, -.8); ctx.lineTo(.45, .8); ctx.stroke();
+  }
+  ctx.restore();
+}
 function drawBody(x, y, face, opt) {
   var r = 1;
   ctx.save();
@@ -4714,13 +4958,7 @@ function drawBody(x, y, face, opt) {
     ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 0.50, r * 0.80, 0, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255,236,190,0.42)'; ctx.lineWidth = 1.4 / cam.zoom; ctx.stroke();
   }
-  if(opt.accent) {
-    for(var sh= -1;sh<=1;sh+=2) {
-      ctx.beginPath();ctx.ellipse(-.04,sh*.68,.39,.27,0,0,Math.PI*2);
-      ctx.fillStyle=opt.flash?'#f2e6d0':opt.accent;ctx.fill();
-      ctx.strokeStyle='#1d1712';ctx.lineWidth=1.5/cam.zoom;ctx.stroke();
-    }
-  }
+  if(opt.mark!==undefined&&!opt.flash)drawArmorMark(opt.mark,opt.markCol||'#3a332a');
   if(opt.stain>.01&&!opt.flash)drawBodyStain(opt.stain);
   if (!opt.head) circle(r * 0.3, 0, r * 0.22, '#7a1f1a');
   ctx.restore();
@@ -5049,7 +5287,7 @@ function drawFighter(f) {
   }
   drawFeet(f);
   var bodyAngle=f.visBody===undefined?f.face:f.visBody;
-  drawBody(f.x, f.y, bodyAngle, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim, accent:f.isAI?f.accent:heroTrim, stain:f.stain||0 });
+  drawBody(f.x, f.y, bodyAngle, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim, mark: f.isAI ? (f.mark || 0) : 7, markCol: f.isAI ? (f.accent || '#3a332a') : '#4a1614', stain:f.stain||0 });
   var twoArc = f.armR && f.armL && f.wpn.def.hands === 2 && isArcWeapon(f.wpn);
   var rightArm = f.armR && isArcWeapon(f.wpn) ? axeVisual(f) : f.ikR;
   if (f.armL) {
@@ -5061,8 +5299,8 @@ function drawFighter(f) {
     drawShield(f);
     drawHand(f, f.visShield, skin);
   }
-  if (f.off && f.armL) { drawAxe(f, f.off); drawHand(f, f.ikL, skin); }
-  if (f.armR) {
+  if (f.off && f.armL && !f.wpnDropped) { drawAxe(f, f.off); drawHand(f, f.ikL, skin); }
+  if (f.armR && !f.wpnDropped) {
     drawArm(f, rightArm, skin, sleeve);
     drawAxe(f);
     drawHand(f, rightArm, skin);
@@ -5085,7 +5323,7 @@ function drawHelmet(f,suit) {
   ctx.beginPath();ctx.moveTo(.40,-.38);ctx.lineTo(.62,-.27);ctx.lineTo(.65,.27);ctx.lineTo(.40,.38);ctx.closePath();
   ctx.fillStyle='#211b18';ctx.fill();
   ctx.beginPath();ctx.moveTo(-.22,0);ctx.lineTo(.68,0);
-  ctx.strokeStyle=f.flash>0?'#fff4e0':(f.isAI?(f.accent||'#fff4cf'):HEROES[f.hero||0].trim);
+  ctx.strokeStyle=f.flash>0?'#fff4e0':(f.isAI?(f.accent||'#3a332a'):'#4a1614');
   ctx.lineWidth=.15;ctx.lineCap='round';ctx.stroke();
   if(f.stain>.01&&!(f.flash>0)) {
     ctx.save();
@@ -5331,7 +5569,7 @@ function drawPortalZone(po) {
     }
     g.restore();
   }
-  var t=simTime, op=clamp((t-po.openedAt)/.65,0,1);
+  var t=simTime, op=clamp((t-po.openedAt)/.65,0,1)*.5; // v6.0: half opacity
   ctx.save();ctx.translate(po.x,po.y);
   ctx.beginPath();ctx.arc(0,0,R,0,Math.PI*2);ctx.clip();
   ctx.save();
@@ -5369,7 +5607,7 @@ function drawPortalVeil() {
   }
   var u=portalDepth(po,d);
   ctx.save();
-  ctx.globalAlpha=(.22+.55*u*u)*clamp((simTime-po.openedAt)/.65,0,1);
+  ctx.globalAlpha=(.22+.55*u*u)*clamp((simTime-po.openedAt)/.65,0,1)*.5;
   var wob=Math.sin(simTime*1.8)*12;
   ctx.drawImage(portalVeil,-20+wob,-20,W+40,H+40);
   ctx.restore();
@@ -5531,7 +5769,6 @@ function drawWorld() {
   ctx.globalAlpha = 1;
   drawHomageGridGlitch();
   drawBlood();
-  for (var wi5 = 0; wi5 < map.picks.length; wi5++) if (inView(map.picks[wi5].x, map.picks[wi5].y, 3)) drawPick(map.picks[wi5]);
   for (var pi4 = 0; pi4 < map.portals.length; pi4++) {
     drawPortalZone(map.portals[pi4]);
     if (inView(map.portals[pi4].x, map.portals[pi4].y, 8)) drawPortal(map.portals[pi4]);
@@ -5574,6 +5811,8 @@ function drawWorld() {
   drawTrail(P);
   for (var fj5 = 0; fj5 < foes.length; fj5++) if (inView(foes[fj5].x, foes[fj5].y, 7)) drawFighter(foes[fj5]);
   drawFighter(P);
+  // v6.0: pickups draw above bodies so they stay visible
+  for (var wi5 = 0; wi5 < map.picks.length; wi5++) if (inView(map.picks[wi5].x, map.picks[wi5].y, 3)) drawPick(map.picks[wi5]);
   ctx.restore();
 }
 
@@ -5757,6 +5996,7 @@ function draw() {
   if (!round.over) { drawMsgs(); drawBanner(); }
   drawSoundPrompt();
   if (round.over) drawRoundOver();
+  drawDeathCam();
 }
 
 function drawArrow() { for (var i = 0; i < foes.length; i++) if (foes[i].spotted && !foes[i].escaped && (foes[i].alive || foes.length === 1)) drawArrowFor(foes[i]); }
@@ -5886,7 +6126,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.9.3';
+    var vt = 'Bile v6.0';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -5906,6 +6146,7 @@ function drawHud() {
   }
 }
 function drawRoundOver() {
+  if (deathCam.on) return; // death camera replaces the death screen
   ctx.fillStyle = 'rgba(0,0,0,' + (0.55 * clamp(round.t / 0.5, 0, 1)) + ')';
   ctx.fillRect(0, 0, W, H);
   ctx.textAlign = 'center';
@@ -6611,9 +6852,9 @@ function placeV51() {
   }
 }
 function dropPick(x, y, key, by) {
-  if(map.homage){x=clamp(x,-map.bx+.6,map.bx-.6);y=clamp(y,-map.by+.6,map.by-.6);}
+  if(map.homage&&coastSD(x,y)<.6){var q0={x:x,y:y};homageInside(q0,.6);x=q0.x;y=q0.y;}
   var s = freeSpotNear(x, y, 0.6) || { x: x, y: y };
-  if(map.homage)s={x:clamp(s.x,-map.bx+.6,map.bx-.6),y:clamp(s.y,-map.by+.6,map.by-.6)};
+  if(map.homage&&coastSD(s.x,s.y)<.6){s={x:s.x,y:s.y};homageInside(s,.6);}
   var pk = { x: s.x, y: s.y, key: key, a: Math.random() * 6.28, lock: by || null };
   map.picks.push(pk);
   if (map.picks.length > 14) map.picks.shift();
@@ -6631,7 +6872,7 @@ function checkPicks(f) {
   for (var i = 0; i < map.picks.length; i++) {
     var pk = map.picks[i], d = dist2(f, pk);
     if (pk.lock === f) { if (d > 2.6) pk.lock = null; continue; }
-    if (d > 1.4 || f.pickCd > 0 || f.flyT > 0 || pk.key === f.wpn.key) continue;
+    if (d > 1.8 || f.pickCd > 0 || f.flyT > 0 || pk.key === f.wpn.key) continue;
     if (f.disc) {
       if ((f.nopeCd || 0) <= 0) { f.nopeCd = 0.7; if (!f.isAI || nearP(f, 20)) sndAt(f, 'nope'); }
       continue;
@@ -6640,7 +6881,9 @@ function checkPicks(f) {
     if (f.isAI && (f.ai.wGoal !== pk || f.testCtl)) continue;
     map.picks.splice(i, 1);
     var old = swapWeapon(f, pk.key);
-    dropPick(pk.x, pk.y, old, f);
+    // v6.0: the old weapon drops a step to the side, not under the body
+    var sideA = f.face + Math.PI / 2 * (Math.random() < 0.5 ? 1 : -1);
+    dropPick(f.x + Math.cos(sideA) * 1.7, f.y + Math.sin(sideA) * 1.7, old, f);
     f.pickCd = 0.6;
     if (f.isAI) { stats.aiPickups++; f.ai.swapped = true; }
     else { stats.pickups++; if (WEAPONS[pk.key].hands === 2 && !f.armL) say('ONE ARM: WEAK', 1.6); sndAt(f, 'pickup'); }
@@ -6674,14 +6917,23 @@ function drawNewShape(key, D, steel, lw, hot) {
     ctx.beginPath(); ctx.moveTo(0.25, -0.1); ctx.lineTo(D.len + 0.05, 0); ctx.lineTo(0.25, 0.1); ctx.closePath(); ctx.fill(); ctx.stroke();
     seg(0.22, -0.2, 0.22, 0.2, '#8a7040', 0.1);
   } else {
+    // v6.0: reaper-scythe sickle (approved sketch). Blade leaves the end of the shaft,
+    // widest at the shaft, tapering steadily to a point with a slight curve, sweeping back.
     seg(D.butt, 0, 1.15, 0, '#6b4a2b', 0.16);
     ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
-    // crescent hook curling back toward the wielder
-    ctx.beginPath(); ctx.moveTo(1.0, 0.1);
-    ctx.bezierCurveTo(2.1, 0.3, 2.0, -1.1, 0.85, -0.95);
-    ctx.bezierCurveTo(1.6, -0.75, 1.6, -0.1, 1.0, -0.1); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = hot ? '#fff2c0' : '#f4f4ee'; ctx.lineWidth = 0.06;
-    ctx.beginPath(); ctx.moveTo(0.9, -0.92); ctx.bezierCurveTo(1.6, -0.75, 1.6, -0.1, 1.05, -0.1); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(1.15, -0.07);
+    ctx.lineTo(1.15, 0.42);
+    ctx.quadraticCurveTo(0.86, 1.02, 0.02, 1.52);
+    ctx.quadraticCurveTo(0.62, 0.86, 0.76, 0.40);
+    ctx.lineTo(0.76, -0.07);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+    // sharpened inner edge
+    ctx.strokeStyle = hot ? '#fff2c0' : '#f4f4ee'; ctx.lineWidth = 0.05;
+    ctx.beginPath(); ctx.moveTo(0.10, 1.44); ctx.quadraticCurveTo(0.66, 0.84, 0.80, 0.42); ctx.stroke();
+    // dark collar at the joint
+    ctx.fillStyle = '#2b2622'; ctx.strokeStyle = '#15120f'; ctx.lineWidth = lw;
+    ctx.fillRect(1.0, -0.13, 0.46, 0.26); ctx.strokeRect(1.0, -0.13, 0.46, 0.26);
   }
 }
 
@@ -6875,28 +7127,30 @@ function hookCheck(att, def) {
 // ---------- survival ----------
 // v5.9: distinct enemy armor, sleeve, off-screen arrow, and accent colors.
 // Scarlet is reserved for the player; lava orange and water blue are avoided.
+// v6.0: grim, desaturated armor. Variety comes from worn markings, not contrasting accents.
+// [suit, sleeve, off-screen arrow, dull marking tone]
 var SUITS = [
-  ['#9b35f2', '#8230cc', '#c58aff', '#ffe34d'], // violet / yellow
-  ['#e326c7', '#bc20a7', '#ff80e8', '#b8fff0'], // magenta / mint
-  ['#16b85c', '#11964b', '#70e69d', '#ff70d9'], // green / pink
-  ['#a6dc18', '#82b512', '#c9f56b', '#6d20b5'], // lime / purple
-  ['#f2d51b', '#c9b014', '#ffed75', '#7138d8'], // yellow / violet
-  ['#00b99a', '#00977e', '#66e0c8', '#ff65d4'], // teal / pink
-  ['#6e2bc4', '#59229f', '#a879f0', '#b8ff46'], // purple / lime
-  ['#ff4fb3', '#d93692', '#ff8bd0', '#38206e'], // pink / indigo
-  ['#54c52d', '#42a323', '#91e875', '#fff4cf'], // leaf / ivory
-  ['#c13cf0', '#9e2fc8', '#e08bff', '#62f0d0'], // fuchsia / mint
-  ['#0e9f86', '#0b806d', '#52d1b5', '#ffe75e'], // jade / yellow
-  ['#d832ed', '#b327c8', '#ed8cfa', '#ffffff']  // orchid / white
+  ['#8a7a52', '#75684a', '#b3a98a', '#4a4030'], // dull ochre
+  ['#7d4a38', '#6a3f30', '#a8806c', '#3e2620'], // rust
+  ['#5d656c', '#4f565c', '#98a0a6', '#2e3338'], // slate
+  ['#5f6646', '#52583d', '#969c7c', '#303322'], // moss
+  ['#a39a84', '#8c8472', '#c8c0ac', '#56503f'], // bone
+  ['#6e5a44', '#5e4d3a', '#a08a70', '#372c22'], // leather brown
+  ['#6a665e', '#5a5750', '#a09c92', '#34322e'], // ash
+  ['#6b5a5e', '#5b4d50', '#9c8a8e', '#352c2e'], // dried plum
+  ['#76704a', '#655f40', '#a8a27c', '#3a3724'], // drab olive
+  ['#56605a', '#4a524d', '#8e9892', '#2a302c'], // weathered green-grey
+  ['#7a6a5a', '#685a4c', '#aa9a88', '#3c332a'], // mud
+  ['#5a5248', '#4d463e', '#948a7c', '#2c2824']  // soot
 ];
-// v5.2: human players are bright heroes. Index 0 is the local player; the rest are reserved for future multiplayer heroes.
+// v6.0: the local player stays a deep, dirty red.
 var HEROES = [
-  { suit: '#e8322a', sleeve: '#ff5a3c', trim: '#ffd23a', glow: '255,196,40' },  // scarlet / gold
-  { suit: '#1f6fff', sleeve: '#4a90ff', trim: '#b8f0ff', glow: '80,170,255' },  // blue
-  { suit: '#19b84a', sleeve: '#3fdc6c', trim: '#e8ffb0', glow: '90,240,120' },  // green
-  { suit: '#b02cff', sleeve: '#c860ff', trim: '#ffd0ff', glow: '210,110,255' }, // violet
-  { suit: '#ff8a00', sleeve: '#ffab3c', trim: '#fff0a0', glow: '255,170,40' },  // orange
-  { suit: '#00c2c7', sleeve: '#3fe0e4', trim: '#d0ffff', glow: '60,230,235' }   // cyan
+  { suit: '#7e2420', sleeve: '#6a201c', trim: '#4a1614', glow: '150,60,50' },
+  { suit: '#3c4654', sleeve: '#343d49', trim: '#222a32', glow: '80,100,130' },
+  { suit: '#4a5438', sleeve: '#404a30', trim: '#262c1c', glow: '90,110,70' },
+  { suit: '#5a4a60', sleeve: '#4d4052', trim: '#2e2632', glow: '110,90,120' },
+  { suit: '#7a5a30', sleeve: '#684c28', trim: '#3e2e18', glow: '140,110,60' },
+  { suit: '#3e5654', sleeve: '#364a48', trim: '#20302e', glow: '70,110,105' }
 ];
 // v5.2 weapon unlocks: rounds 1-2 axes only; weird weapons phase in from round 3
 var WPN_UNLOCK = { axe: 1, sword: 3, daggers: 4, sickle: 4, flail: 5, battleaxe: 6, zweihander: 6, maul: 6, lance: 7 };
@@ -6946,6 +7200,7 @@ function spawnEnemies(s0) {
   for(var cc=colorOrder.length-1;cc>0;cc--){var cj=Math.floor(colorRnd()*(cc+1)),ct=colorOrder[cc];colorOrder[cc]=colorOrder[cj];colorOrder[cj]=ct;}
   for (var k = 0; k < foes.length; k++) {
     var f = foes[k], su = colorOrder[k % colorOrder.length]; f.suit = su[0]; f.sleeve = su[1]; f.arrow = su[2]; f.accent = su[3]; f.tough = tough;
+    f.mark = (k + Math.floor(colorRnd() * 8)) % 8;
     f.ai.tgt = foes.length > 1 ? null : P; f.ai.tgtT = 0; f.ai.hunter = k === 0; f.ai.wT = rr(1, 3); f.ai.wGoal = null; f.ai.whim = rr(0, 8);
   }
   P.hero = 0;
@@ -7083,7 +7338,7 @@ function updateWorld(dt) {
       f.counted = true;
       if (f.lastBy && f.lastBy.ai && simTime - f.lastByT < 6) f.lastBy.ai.hunter = f.lastBy.ai.hunter || f.ai.hunter;
       if (f.ai.hunter) { var nh = foes.filter(alive)[0]; if (nh) nh.ai.hunter = true; }
-      if (!f.escaped && f.armR && map.picks.length < 12 && !f.falling && f.wpn.key !== 'axe') dropPick(f.x, f.y, f.wpn.key, null);
+      if (!f.escaped && f.armR && map.picks.length < 12 && !f.falling && f.wpn.key !== 'axe') { dropPick(f.x, f.y, f.wpn.key, null); f.wpnDropped = true; }
       if (!f.escaped && foesLeft() > 0) say(f.lastBy && f.lastBy.isAI && simTime - f.lastByT < 6 ? 'ENEMY KILLED ENEMY' : 'ENEMY DOWN', 1.8);
     }
   }
@@ -7363,10 +7618,11 @@ function musicUpdate() {
   // Never create or unlock an audio context here; use the existing user-unlocked sound.
   if(!SFX.ctx)return;
   if(SFX.ctx.state!=='running')return;
-  var choice=MUSIC.override===undefined?{id:MUSIC_BY_ROUND[run.round],params:{}}:MUSIC.override;
+  var dirge=deathCam.on;
+  var choice=dirge?{id:'furElise',params:{}}:MUSIC.override===undefined?{id:MUSIC_BY_ROUND[run.round],params:{}}:MUSIC.override;
   musicSelect(choice.id,choice.params);
   var song=MUSIC.song;
-  if(!song||paused||SFX.muted||!P||!round||round.over) {
+  if(!song||paused||SFX.muted||!P||!round||(round.over&&!dirge)) {
     if(MUSIC.next||MUSIC.nodes.length)musicHold();
     return;
   }
@@ -7381,7 +7637,7 @@ function musicUpdate() {
     var f=foes[i];
     if(f.alive&&!f.falling&&!f.escaped)nearest=Math.min(nearest,Math.hypot(f.x-P.x,f.y-P.y));
   }
-  var level=clamp((nearest-14)/18,0,1);
+  var level=dirge?1:clamp((nearest-14)/18,0,1);
   MUSIC.level=level;
   MUSIC.bus.gain.setTargetAtTime(level,now,level<1?.12:.35);
   if(!MUSIC.next||MUSIC.next<now-.25)MUSIC.next=now+.04;
@@ -7420,11 +7676,13 @@ function frame(now) {
   if (paused && !round.over) {
     try { pollGamepad(); } catch (e) { reportError('gamepad', e); }
     try { musicUpdate(); } catch (e) { reportError('music', e); }
+    try { updateEdgeHum(); } catch (e) { reportError('edge hum', e); }
   } else {
     var n = 2, h = dt / n;
     try { for (var i = 0; i < n; i++) update(h); sndWatch(dt); } catch (e) { reportError('update', e); }
     try { atmoUpdate(dt); } catch (e) { reportError('atmosphere', e); }
     try { musicUpdate(); } catch (e) { reportError('music', e); }
+    try { updateEdgeHum(); } catch (e) { reportError('edge hum', e); }
   }
   if (ctx.isContextLost ? ctx.isContextLost() : ctxLost) return;
   if (terrDirty && now - lastRebuild > 1000) { terrDirty = false; lastRebuild = now; try { buildTerrain(); } catch (e) { reportError('terrain rebuild', e); } }
