@@ -101,7 +101,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
-- **Hard borders in homage rounds (Duke, Dec 30 10:27 PM):** rounds 1–2 have no ocean. The play area is an axis-aligned square/rectangle with black beyond it and a hard, impassable border (old-video-game style). Round 1 is relatively small and round 2 a bit bigger.
+- **Hard borders in homage rounds (Duke, Dec 30 10:27 PM):** rounds 1–2 have no ocean. The play area is an axis-aligned square/rectangle with black beyond it and a hard, impassable border (old-video-game style). Round 1 is relatively small and round 2 a bit bigger. Round 1 is the one fixed, clean, canned program (same every time). Round 2 shows a few cracks (subtle glitches: a flickering grid line, a glitch at the border, the dirge skipping a note) foreshadowing the round 3 tear. Everything else is fully procedural and new every run; nothing canned.
 - **Faster ramp (Duke, Dec 30):** after the homage rounds, introduce new mechanics fairly rapidly (something new nearly every round), since dying sends players back to round 1 and each run needs fresh surprises.
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
 
