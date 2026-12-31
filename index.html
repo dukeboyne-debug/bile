@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.5</title>
+<title>Bile v5.6</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.5 -->
+<!-- Bile v5.6 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -23,12 +23,14 @@
   #reset { right:10px; }
   #newmap { right:96px; }
   #mute { right:196px; padding:8px 10px; font-size:16px; }
+  #pause { right:244px; padding:8px 10px; font-size:16px; }
   canvas { background:#123040; }
   #err { position:fixed; left:8px; right:8px; top:calc(110px + env(safe-area-inset-top, 0px)); z-index:9; display:none; font:11px/1.35 monospace; color:#ffd0c0; background:rgba(60,10,10,0.88); padding:5px 7px; border-radius:4px; white-space:pre-wrap; word-break:break-word; pointer-events:none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<button class="btn" id="pause" aria-label="pause">&#9208;</button>
 <button class="btn" id="mute" aria-label="mute sound">&#128266;</button>
 <button class="btn" id="newmap">NEW MAP</button>
 <button class="btn" id="reset">RESET</button>
@@ -45,13 +47,15 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.5 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.6 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
 window.addEventListener('error', function (e) { reportError('page', e.error || e.message); });
 // ?safe=1 renders on the CPU at 1x, as a fallback for GPU glitches
 var SAFE = /[?&]safe=1/.test(location.search);
+var GOD = /[?&]god=1/.test(location.search);
+var paused = false;
 var ctxLost = false, terrDirty = false;
 var cv = document.getElementById('c');
 var ctx = SAFE ? cv.getContext('2d', { willReadFrequently: true }) : cv.getContext('2d');
@@ -587,7 +591,7 @@ function shapeDist(a, b) {
   for (var k = 0; k < pa.length; k++) if (insideObs(b, pa[k].x, pa[k].y)) return -1;
   return best;
 }
-function movable(o) { return !o.cav && o.kind !== 'wall' || o.dune; }
+function movable(o) { return !o.cav && !o.grove && o.kind !== 'wall' || o.dune; }
 function nearSpawnPt(x, y, R) {
   for (var i = 0; i < map.spawns.length; i++) if (map.spawns[i] && Math.hypot(x - map.spawns[i].x, y - map.spawns[i].y) < R) return true;
   return false;
@@ -1167,12 +1171,33 @@ map.diff = islandDiff(run.round);
       } else if (rg === RT.tundra) {
         if (r < 0.018) addCircle('rock', px, py, rr(0.6, 1.4), sp);
       } else if (rg === RT.plains || rg === RT.grass) {
-        if (r < map.diff.clump) { // small cluster
-          var nc = 2 + Math.floor(rnd() * 3);
-          for (var c = 0; c < nc; c++) {
-            var cx2 = px + rr(-2.2, 2.2), cy2 = py + rr(-2.2, 2.2);
-            if (regionAt(cx2, cy2) !== rg) continue;
-            if (rnd() < map.diff.treeShare) addCircle('tree', cx2, cy2, rr(0.7, 1.1), sp); else addCircle('rock', cx2, cy2, rr(0.6, 1.3), sp);
+        if (r < map.diff.clump) { // small cluster or dense choppable grove
+          if (rnd() < 0.28 * map.diff.treeShare) {
+            var gn = 4 + Math.floor(rnd() * 3), ga = rnd() * Math.PI, gStep = 1.65;
+            var gx0 = Math.cos(ga), gy0 = Math.sin(ga);
+            for (var gi = 0; gi < gn; gi++) {
+              var goff = (gi - (gn - 1) / 2) * gStep;
+              var gx1 = px + gx0 * goff + rr(-0.25, 0.25), gy1 = py + gy0 * goff + rr(-0.25, 0.25);
+              if (coastSD(gx1, gy1) < 3.5 || !clearOfSpawns(gx1, gy1, 1.1, sp, 5)) continue;
+              if (regionAt(gx1, gy1) === RT.cavern || regionAt(gx1, gy1) === RT.castle) continue;
+              var gr = rr(0.85, 1.15);
+              if (!inPit(gx1, gy1, gr + 0.5) && !inLava(gx1, gy1, gr + 0.5)) {
+                var gOk = true;
+                for (var gq = 0; gq < map.obs.length; gq++) {
+                  var go2 = map.obs[gq];
+                  if (go2.kind === 'wall' && distToObs(go2, gx1, gy1) < gr + 1.2) { gOk = false; break; }
+                  if (go2.kind !== 'wall' && !go2.grove && Math.hypot(gx1 - go2.x, gy1 - go2.y) < gr + go2.r + 0.6) { gOk = false; break; }
+                }
+                if (gOk) map.obs.push({ kind: 'tree', x: gx1, y: gy1, r: gr, grove: true });
+              }
+            }
+          } else {
+            var nc = 2 + Math.floor(rnd() * 3);
+            for (var c = 0; c < nc; c++) {
+              var cx2 = px + rr(-2.2, 2.2), cy2 = py + rr(-2.2, 2.2);
+              if (regionAt(cx2, cy2) !== rg) continue;
+              if (rnd() < map.diff.treeShare) addCircle('tree', cx2, cy2, rr(0.7, 1.1), sp); else addCircle('rock', cx2, cy2, rr(0.6, 1.3), sp);
+            }
           }
         }
       } else {
@@ -1273,45 +1298,38 @@ function addPit(x, y, rad, lava, sp) {
 // ---------- hidden discs ----------
 function placeDiscs() {
   map.discs = [];
-  // v5.2: normally 1-2 discs per island; a weird 'discs' island adds a cluster in one region
-  var n = rnd() < 0.5 ? 1 : 2;
-  var cluster = weirdKind() === 'discs' && map.weirdZone ? 5 + Math.floor(rnd() * 3) : 0;
-  if (weirdKind() === 'seas' && n < 1) n = 1;
+  // v5.6: always 2 blue discs, +1 yellow at round 5+, +1 red at round 10+, never more than 4
+  var tiers = [0, 0];
+  if (run.round >= 5) tiers.push(1);
+  if (run.round >= 10) tiers.push(2);
+  var n = tiers.length;
   var cands = [];
-  for (var t = 0; t < 900; t++) {
+  for (var t = 0; t < 1100; t++) {
     var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
     if (!walkable(x, y, 1.3) || !reachablePoint(map.reach, { x: x, y: y }, 1.05)) continue;
     var ds = Math.min(Math.hypot(x - map.spawns[0].x, y - map.spawns[0].y), Math.hypot(x - map.spawns[1].x, y - map.spawns[1].y));
-    if (ds < 12) continue;
+    if (ds < 10) continue;
     var rg = regionAt(x, y);
     var score = ds * 0.05 + rnd() * 2;
     if (rg === RT.forest) score += 4;
     if (rg === RT.cavern || rg === RT.castle) score += 4;
     if (rg === RT.desert || rg === RT.tundra || rg === RT.plains) score -= 1.5;
     var cd = coastSD(x, y);
-    if (cd < 5) score += 2.5; // tucked near the coast / corners
+    if (cd < 5) score += 2.5;
     if (rg === RT.beach) score -= 2;
     cands.push({ x: x, y: y, score: score });
   }
   cands.sort(function (a, b) { return b.score - a.score; });
-  for (var i = 0; i < cands.length && map.discs.length < n; i++) {
-    var c = cands[i], ok = true;
-    if (cluster && inWeirdZone(c.x, c.y)) continue;
-    for (var j = 0; j < map.discs.length; j++) if (Math.hypot(c.x - map.discs[j].x, c.y - map.discs[j].y) < 14) ok = false;
-    if (ok && !reachablePoint(map.reach, c, 1.05)) ok = false;
-    if (ok) map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, col: PORTAL_COLS[map.discs.length % PORTAL_COLS.length], portal: null });
-  }
-  if (cluster) {
-    var placedC = 0;
-    var cc = cands.filter(function (q) { return inWeirdZone(q.x, q.y); });
-    for (var ci2 = 0; ci2 < cc.length && placedC < cluster; ci2++) {
-      var c2 = cc[ci2], ok2 = true;
-      for (var j2 = 0; j2 < map.discs.length; j2++) if (Math.hypot(c2.x - map.discs[j2].x, c2.y - map.discs[j2].y) < 4.5) ok2 = false;
-      if (ok2) { map.discs.push({ x: c2.x, y: c2.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, col: PORTAL_COLS[map.discs.length % PORTAL_COLS.length], portal: null }); placedC++; }
+  for (var minGap = 14; minGap >= 4 && map.discs.length < n; minGap -= 5) {
+    for (var i = 0; i < cands.length && map.discs.length < n; i++) {
+      var c = cands[i], ok = true;
+      for (var j = 0; j < map.discs.length; j++) if (Math.hypot(c.x - map.discs[j].x, c.y - map.discs[j].y) < minGap) ok = false;
+      if (ok && !reachablePoint(map.reach, c, 1.05)) ok = false;
+      if (ok) {
+        var tr = tiers[map.discs.length];
+        map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, tier: tr, col: TIERS[tr].col, portal: null });
+      }
     }
-  }
-  if (weirdKind() === 'seas' && !map.discs.length) {
-    for (var si = 0; si < cands.length; si++) if (lakeAt(cands[si].x, cands[si].y, 1) === 0) { map.discs.push({ x: cands[si].x, y: cands[si].y, vx: 0, vy: 0, rider: null, r: 1.25, id: 0, col: PORTAL_COLS[0], portal: null }); break; }
   }
 }
 
@@ -1462,14 +1480,9 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
       if (o.castle) { t.strokeStyle = 'rgba(40,38,36,0.45)'; t.lineWidth = 1 / ppu; for (var bs = -o.hw + 1.2; bs < o.hw; bs += 1.2) { t.beginPath(); t.moveTo(bs, -o.hh); t.lineTo(bs, o.hh); t.stroke(); } }
       t.restore();
     } else if (o.kind === 'tree') {
-      t.beginPath(); t.arc(o.x + 0.2, o.y + 0.25, o.r * 1.15, 0, Math.PI * 2); t.fillStyle = 'rgba(0,0,0,0.28)'; t.fill();
-      t.beginPath(); t.arc(o.x, o.y, o.r * 1.15, 0, Math.PI * 2); t.fillStyle = '#24401f'; t.fill();
-      t.beginPath(); t.arc(o.x - o.r * 0.2, o.y - o.r * 0.2, o.r * 0.75, 0, Math.PI * 2); t.fillStyle = '#345a2a'; t.fill();
-      t.beginPath(); t.arc(o.x, o.y, o.r * 0.22, 0, Math.PI * 2); t.fillStyle = '#4a3522'; t.fill();
+      drawTreeShape(t, o, 1 / ppu, 0);
     } else {
-      t.beginPath(); t.arc(o.x + 0.15, o.y + 0.2, o.r, 0, Math.PI * 2); t.fillStyle = 'rgba(0,0,0,0.22)'; t.fill();
-      t.beginPath(); t.arc(o.x, o.y, o.r, 0, Math.PI * 2); t.fillStyle = '#6b655c'; t.fill(); t.strokeStyle = '#34302a'; t.lineWidth = 2 / ppu; t.stroke();
-      if (o.r > 1.6) { t.beginPath(); t.arc(o.x, o.y, o.r * 0.6, 0, Math.PI * 2); t.strokeStyle = '#5a554c'; t.stroke(); }
+      drawRockShape(t, o, 1 / ppu, 0);
     }
   }
 }
@@ -1499,7 +1512,7 @@ function buildRadar() {
 // ---------- v4: portals (escape) and heal pickups ----------
 var PORTAL_COLS = ['#ff4fd8', '#b07cff', '#ffd23c', '#7dff5a'];
 var msgs = [];
-function say(text, dur) { msgs.push({ text: text, t: 0, dur: dur || 2.6 }); }
+function say() { /* v5.6: no pop-up text; feedback uses sound and visual cues */ }
 function freeSpotNear(x, y, m) {
   if (walkable(x, y, m)) return { x: x, y: y };
   for (var r = 1; r <= 6; r += 1) for (var k = 0; k < 12; k++) {
@@ -1529,7 +1542,7 @@ function placeV4() {
     for (var j = 0; j < map.heals.length; j++) if (Math.hypot(c.x - map.heals[j].x, c.y - map.heals[j].y) < 18) ok = false;
     for (var d0 = 0; d0 < map.discs.length; d0++) if (Math.hypot(c.x - map.discs[d0].x, c.y - map.discs[d0].y) < 6) ok = false;
     if (ok && !reachablePoint(map.reach, c, FIGHT_R)) ok = false;
-    if (ok) map.heals.push({ x: c.x, y: c.y, used: false });
+    if (ok) map.heals.push({ x: c.x, y: c.y, used: false, hp: 3, maxHp: 3, hitCd: 0, broken: false });
   }
   // v5.4: one independent portal per map, hidden until one minute into the round
   var pc = [], best = null;
@@ -1570,18 +1583,27 @@ function checkPortalAndHeal(f) {
     var h = map.heals[i];
     if (h.used) continue;
     if (Math.hypot(f.x - h.x, f.y - h.y) < 1.6) {
-      if (!f.armR || !f.armL || f.torso > 0 || f.shieldBroken) {
+      var needsHeal = !f.armR || !f.armL || f.torso > 0 || f.shieldBroken || f.shieldCrack;
+      if (f.disc) {
+        if (needsHeal && (f.nopeCd || 0) <= 0) {
+          f.nopeCd = 0.7;
+          if (!f.isAI || nearP(f, 20)) sndAt(f, 'nope');
+        }
+        continue;
+      }
+      if (needsHeal) {
         h.used = true;
-        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.shieldCrack = false; f.wounds = 0;
+        f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.shieldCrack = false; f.shieldCrackT = 0; f.wounds = 0;
+        f.flash = 0.25; f.healFlash = 0.35;
         if (f.ai) f.ai.flee = false;
         rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
-        if (!f.isAI || nearP(f, 30)) { say(f.isAI ? 'ENEMY FOUND A HEAL' : 'HEALED', 1.8); sndAt(f, 'heal'); }
+        if (!f.isAI || nearP(f, 30)) sndAt(f, 'heal');
       }
     }
   }
-  // v5.4: any fighter can escape through the single portal, on foot or by disc
+  // v5.6: escape through the single portal on foot only (discs bounce off)
   var po = map.portals[0];
-  if (po && po.open && Math.hypot(f.x - po.x, f.y - po.y) < po.r + 0.4) {
+  if (po && po.open && !f.disc && Math.hypot(f.x - po.x, f.y - po.y) < po.r + 0.4) {
     f.escaped = true;
     sndAt(f, 'escape');
     if (f.isAI) { score.escA++; aiEscape(f); }
@@ -1692,7 +1714,7 @@ cv.addEventListener('pointerup', pointerUp);
 cv.addEventListener('pointercancel', pointerUp);
 cv.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 document.addEventListener('gesturestart', function (e) { e.preventDefault(); });
-window.addEventListener('keydown', function (e) { if (!e.key) return; keys[e.key.toLowerCase()] = true; if (e.key === 'Shift') e.preventDefault(); if (e.key.toLowerCase() === 'e' || e.key === ' ') { e.preventDefault(); if (!e.repeat) requestDismount(P); } });
+window.addEventListener('keydown', function (e) { if (!e.key) return; var k = e.key.toLowerCase(); keys[k] = true; if (e.key === 'Shift') e.preventDefault(); if (k === 'e' || e.key === ' ') { e.preventDefault(); if (!e.repeat && !paused) requestDismount(P); } if ((k === 'p' || e.key === 'Escape') && !e.repeat) togglePause(); });
 window.addEventListener('keyup', function (e) { if (!e.key) return; keys[e.key.toLowerCase()] = false; });
 window.addEventListener('blur', function () { keys = {}; sticks.L = sticks.R = null; shieldPtrs = {}; shieldHeld = false; rmb = false; });
 
@@ -1702,8 +1724,18 @@ function bindBtn(id, fn) {
   b.addEventListener('click', function (e) { e.preventDefault(); });
 }
 function resetRun() { score.p = 0; score.a = 0; score.escP = 0; score.escA = 0; run.round = 1; run.carry = null; boot(randomSeed()); }
-bindBtn('reset', resetRun);
-bindBtn('newmap', function () { if (round.over) nextRound(); else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } });
+function updatePauseBtn() {
+  var b = document.getElementById('pause');
+  if (b) b.innerHTML = paused ? '&#9654;' : '&#9208;';
+}
+function togglePause() {
+  if (round.over) return;
+  paused = !paused;
+  updatePauseBtn();
+}
+bindBtn('pause', togglePause);
+bindBtn('reset', function () { paused = false; updatePauseBtn(); resetRun(); });
+bindBtn('newmap', function () { paused = false; updatePauseBtn(); if (round.over) nextRound(); else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } });
 function nextRound() { run.round = round.next || run.round; boot(randomSeed()); }
 
 function stickVec(st) {
@@ -1743,8 +1775,7 @@ function dismount(f, thrown) {
   var d = f.disc; if (!d) return;
   d.rider = null; f.disc = null; f.mountCd = 0.9;
   f.vx = d.vx * (thrown ? 0.8 : 0.3); f.vy = d.vy * (thrown ? 0.8 : 0.3);
-  d.vx *= 0.3; d.vy *= 0.3;
-  // step off beside the disc if possible (not when thrown)
+  // v5.6: disc keeps sliding on its momentum until friction stops it
   if (!thrown) {
     var bx = -Math.cos(f.face), by = -Math.sin(f.face);
     var tx = d.x + bx * 1.6, ty = d.y + by * 1.6;
@@ -1759,7 +1790,12 @@ function hazardAt(x, y) {
   return null;
 }
 function checkHazards(f) {
-  if (f.disc || f.falling || !f.alive) return;
+  if (f.falling || !f.alive) return;
+  if (f.disc) {
+    // v5.6: lava kills a disc rider instantly; the disc keeps flying riderless
+    if (inLava(f.x, f.y, -0.15)) startFall(f, 'lava');
+    return;
+  }
   var h = hazardAt(f.x, f.y);
   if (h) startFall(f, h);
 }
@@ -1802,8 +1838,8 @@ function stepDiscs(dt) {
   for (var i = 0; i < map.discs.length; i++) {
     var d = map.discs[i];
     if (d.rider) continue;
-    // free discs drift to a stop
-    var fr = Math.exp(-3 * dt); d.vx *= fr; d.vy *= fr;
+    // v5.6: free discs glide on their momentum until friction stops them
+    var fr = Math.exp(-0.85 * dt); d.vx *= fr; d.vy *= fr;
     d.x += d.vx * dt; d.y += d.vy * dt;
     collideDisc(d);
   }
@@ -1839,8 +1875,8 @@ function pollGamepad() {
   var dis = btn(5) || btn(1); // R1 or Circle
   if (dis && !gp.prevDis) requestDismount(P);
   gp.prevDis = dis;
-  var nm = btn(9); // Options / Start
-  if (nm && !gp.prevNew) { if (round.over) nextRound(); else { if (P && P.wpn) run.carry = P.wpn.key; boot(randomSeed()); } }
+  var nm = btn(9); // Options / Start -> pause
+  if (nm && !gp.prevNew) { if (round.over) nextRound(); else togglePause(); }
   var go = btn(0); // Cross continues from the end screen
   if (go && !gp.prevGo && round.over && round.t > 0.8) nextRound();
   gp.prevGo = go;
@@ -1848,9 +1884,7 @@ function pollGamepad() {
   var anyBtn = false;
   for (var bi = 0; bi < (pad.buttons ? pad.buttons.length : 0); bi++) if (btn(bi)) { anyBtn = true; break; }
   if (anyBtn && !SFX.unlocked && !IS_IOS) sfxUnlock();
-  var mu = btn(10) || btn(17); // L3 or touchpad click
-  if (mu && !gp.prevMute) toggleMute();
-  gp.prevMute = mu;
+  // v5.6: L3 no longer mutes; use the on-screen speaker button
   var rs = btn(8); // Share / Create
   if (rs && !gp.prevReset) resetRun();
   gp.prevReset = rs;
@@ -1983,29 +2017,41 @@ function s2w(x, y) { return { x: (x - W / 2) / cam.zoom + cam.x, y: (y - H / 2) 
 // full = edge speed that counts as a full-power hit.
 var WEAPONS = {
   axe: {
-    name: 'AXE', hands: 1, shield: true, mass: 2.2, com: 1.35, I: 4.6, len: 1.9, butt: -0.3, head: 1.7,
-    torque: 230, brake: 1.25, force: 420, wmax: 11, kp: 9, kv: 16,
-    orbit: 0.85, extMin: 0.72, rest: 1, full: 26, chop: 1.0, cleave: 0.55, push: 1,
-    // v5.3.1: labrys; only the two convex outer edges cut, the haft and round top knob only push
+    // v5.6: starter one-handed axe with small crescent double blades, fast like the dueling sword
+    name: 'AXE', hands: 1, shield: true, mass: 1.4, com: 0.85, I: 2.1, len: 1.65, butt: -0.28, head: 1.45,
+    torque: 240, brake: 1.3, force: 500, wmax: 13.5, kp: 11.5, kv: 19,
+    orbit: 0.92, extMin: 0.72, rest: 1, full: 28, chop: 0.9, cleave: 0.55, push: 0.85,
     zones: [
-      { type: 'edge', s0: 1.38, s1: 1.86, l: 1.07, r: 0.30, mult: 1.0 },
-      { type: 'edge', s0: 1.38, s1: 1.86, l: -1.07, r: 0.30, mult: 1.0 },
-      { type: 'edge', s0: 0.88, s1: 1.38, l0: 0.84, l1: 1.04, r: 0.24, mult: 1.0 },
-      { type: 'edge', s0: 1.86, s1: 2.36, l0: 1.04, l1: 0.84, r: 0.24, mult: 1.0 },
-      { type: 'edge', s0: 0.88, s1: 1.38, l0: -0.84, l1: -1.04, r: 0.24, mult: 1.0 },
-      { type: 'edge', s0: 1.86, s1: 2.36, l0: -1.04, l1: -0.84, r: 0.24, mult: 1.0 },
-      { type: 'blunt', s0: -0.3, s1: 1.80, r: 0.12, mult: 0.15 },
-      { type: 'blunt', s0: 2.00, s1: 2.04, r: 0.12, mult: 0.08 }
+      { type: 'edge', s0: 1.15, s1: 1.72, l: 0.46, r: 0.22, mult: 0.95 },
+      { type: 'edge', s0: 1.15, s1: 1.72, l: -0.46, r: 0.22, mult: 0.95 },
+      { type: 'blunt', s0: -0.28, s1: 1.55, r: 0.11, mult: 0.15 }
+    ]
+  },
+  battleaxe: {
+    // v5.6: rare two-handed battle axe (classic labrys head, ~15% longer haft, slow and destructive)
+    name: 'BATTLE AXE', hands: 2, shield: false, mass: 5.2, com: 1.65, I: 18, len: 2.2, butt: -0.5, head: 1.95,
+    torque: 430, brake: 0.85, force: 620, wmax: 8.0, kp: 5.8, kv: 9.5,
+    orbit: 0.65, extMin: 0.6, rest: 0.95, full: 20, chop: 1.8, cleave: 0.75, push: 2.0,
+    zones: [
+      { type: 'edge', s0: 1.63, s1: 2.11, l: 1.07, r: 0.32, mult: 1.25 },
+      { type: 'edge', s0: 1.63, s1: 2.11, l: -1.07, r: 0.32, mult: 1.25 },
+      { type: 'edge', s0: 1.13, s1: 1.63, l0: 0.84, l1: 1.04, r: 0.26, mult: 1.25 },
+      { type: 'edge', s0: 2.11, s1: 2.61, l0: 1.04, l1: 0.84, r: 0.26, mult: 1.25 },
+      { type: 'edge', s0: 1.13, s1: 1.63, l0: -0.84, l1: -1.04, r: 0.26, mult: 1.25 },
+      { type: 'edge', s0: 2.11, s1: 2.61, l0: -1.04, l1: -0.84, r: 0.26, mult: 1.25 },
+      { type: 'blunt', s0: -0.5, s1: 2.05, r: 0.13, mult: 0.2 },
+      { type: 'blunt', s0: 2.25, s1: 2.29, r: 0.12, mult: 0.08 }
     ]
   },
   sword: {
-    name: 'SWORD', hands: 1, shield: true, mass: 1.3, com: 0.6, I: 1.7, len: 2.3, butt: -0.3, head: 2.0,
+    // v5.6: ~10% shorter blade, full arm extension on thrust
+    name: 'SWORD', hands: 1, shield: true, mass: 1.3, com: 0.6, I: 1.7, len: 2.05, butt: -0.3, head: 1.78,
     torque: 230, brake: 1.3, force: 520, wmax: 14, kp: 12, kv: 20,
-    orbit: 1.0, extMin: 0, rest: 0.2, full: 29, stroke: 0.7, chop: 0.45, cleave: 0.6, push: 0.7,
+    orbit: 1.65, extMin: 0, rest: 0.08, full: 29, stroke: 0.92, chop: 0.45, cleave: 0.6, push: 0.7,
     zones: [
-      { type: 'point', s0: 2.1, s1: 2.4, r: 0.24, mult: 3.6 },
-      { type: 'edge', s0: 0.75, s1: 2.2, r: 0.2, mult: 0.85 },
-      { type: 'blunt', s0: 0.1, s1: 0.7, r: 0.12, mult: 0.1 }
+      { type: 'point', s0: 1.85, s1: 2.15, r: 0.24, mult: 3.6 },
+      { type: 'edge', s0: 0.65, s1: 1.95, r: 0.2, mult: 0.85 },
+      { type: 'blunt', s0: 0.1, s1: 0.6, r: 0.12, mult: 0.1 }
     ]
   },
   zweihander: {
@@ -2037,9 +2083,9 @@ var WEAPONS = {
   // ---- v5.1 ----
   maul: {
     name: 'MAUL', hands: 2, shield: false, mass: 6.5, com: 1.7, I: 21, len: 2.2, butt: -0.55, head: 2.0,
-    torque: 470, brake: 0.8, force: 700, wmax: 7.4, kp: 5.5, kv: 9,
+    torque: 470, brake: 0.56, force: 700, wmax: 7.4, kp: 5.3, kv: 7.5,
     orbit: 0.6, extMin: 0.6, rest: 0.95, full: 17, chop: 3.2, cleave: 0.3, push: 3,
-    smash: { launch: 23, breakAt: 7.5, unseat: 4.5 },
+    smash: { launch: 27, breakAt: 9.5, unseat: 4.5 },
     zones: [
       { type: 'smash', s0: 1.75, s1: 2.25, r: 0.46, mult: 1.0 },
       { type: 'blunt', s0: 0.1, s1: 1.6, r: 0.14, mult: 0.2 }
@@ -2048,7 +2094,7 @@ var WEAPONS = {
   daggers: {
     name: 'DAGGERS', hands: 1, shield: false, twin: true, mass: 0.5, com: 0.3, I: 0.45, len: 0.95, butt: -0.2, head: 0.8,
     torque: 200, brake: 1.4, force: 500, wmax: 20, kp: 18, kv: 28,
-    orbit: 1.15, extMin: 0, rest: 0.15, full: 24, stroke: 0.6, chop: 0.15, cleave: 0.5, push: 0.25, cd: 0.22,
+    orbit: 1.65, extMin: 0, rest: 0.06, full: 24, stroke: 0.95, chop: 0.15, cleave: 0.5, push: 0.25, cd: 0.22,
     zones: [
       { type: 'point', s0: 0.7, s1: 1.05, r: 0.3, mult: 3.4 },
       { type: 'edge', s0: 0.3, s1: 0.95, r: 0.24, mult: 0.8 }
@@ -2230,7 +2276,7 @@ function stepWeapon(f, dt) {
   w.recoil = Math.max(0, w.recoil - dt); w.haftCd = Math.max(0, w.haftCd - dt); w.blockCd = Math.max(0, w.blockCd - dt);
   var sync = 1 - w.desync;
   var str = (0.3 + 0.7 * sync) * (w.recoil > 0 ? 0.3 : 1) * (f.stunT > 0 ? 0.5 : 1);
-  if (D.hands === 2 && !f.armL) str *= 0.55;
+  if (D.hands === 2 && !f.armL) str *= 0.30;
   if (f.tough > 0) str *= 1 + 0.04 * f.tough;
   if (D.hook) trackPull(f, dt);
   if (D.smash) w.peak = Math.max(weaponPower(f), (w.peak || 0) - 30 * dt);
@@ -2242,7 +2288,7 @@ function stepWeapon(f, dt) {
   if (Math.abs(e) > 2.7) { if (Math.abs(w.w) > 2) w.dir = w.w > 0 ? 1 : -1; e = Math.abs(e) * w.dir; }
   else if (Math.abs(e) > 0.3) w.dir = e > 0 ? 1 : -1;
 
-  var lim = D.wmax * (0.45 + 0.55 * sync);
+  var lim = D.wmax * (0.45 + 0.55 * sync) * (D.hands === 2 && !f.armL ? 0.52 : 1);
   // leading the weapon smoothly in its direction of travel feeds energy in
   var lead = (w.ws * e > 0 || Math.abs(e) < 0.5) ? clamp(w.ws, -D.wmax, D.wmax) * 0.6 * sync : 0;
   var wDes = clamp(D.kp * e + lead, -lim, lim);
@@ -2326,6 +2372,7 @@ function wVel(f, px, py, out) {
 var _v = { x: 0, y: 0 };
 // cutting speed for a zone -> normalised power (14 = full power, 9.5 severs)
 function zonePower(f, z, vx, vy) {
+  var oneArm2H = f.wpn.def.hands === 2 && !f.armL ? 0.55 : 1;
   var w = f.wpn, D = w.def, ux = Math.cos(w.a), uy = Math.sin(w.a), sp;
   if (z.type === 'edge') sp = Math.abs(-vx * uy + vy * ux) * z.mult;
   else if (z.type === 'point') {
@@ -2334,7 +2381,7 @@ function zonePower(f, z, vx, vy) {
   } else if (z.type === 'hook') sp = Math.max(0, -(vx * ux + vy * uy)) * z.mult;
   else if (z.type === 'smash') sp = Math.hypot(vx, vy) * z.mult;
   else sp = Math.hypot(vx, vy) * z.mult;
-  return 14 * sp / D.full;
+  return 14 * sp * oneArm2H / D.full;
 }
 function weaponPower(f) {
   var w = f.wpn, D = w.def, best = 0;
@@ -2427,7 +2474,23 @@ function shieldContact(s, ax, ay, bx, by) {
   }
   return _shHit;
 }
-function heavyShieldHit(w) { return w.key === 'maul' || w.key === 'flail' || w.key === 'zweihander'; }
+function heavyShieldHit(w) { return w.key === 'maul' || w.key === 'flail' || w.key === 'zweihander' || w.key === 'battleaxe'; }
+function weaponBlocked(ax, ay, bx, by) {
+  var len = Math.hypot(bx - ax, by - ay);
+  if (len < 0.05) return false;
+  var steps = Math.max(1, Math.ceil(len / 1.5)), seen = null;
+  for (var k = 0; k <= steps; k++) {
+    var list = nearObs(ax + (bx - ax) * k / steps, ay + (by - ay) * k / steps);
+    for (var i = 0; i < list.length; i++) {
+      var o = list[i];
+      if (o.broken || (seen && seen.indexOf(o) >= 0)) continue;
+      (seen || (seen = [])).push(o);
+      if (o.kind === 'wall') { if (!o.dune && segHitsRect(ax, ay, bx, by, o)) return true; }
+      else if (segHitsCircle(ax, ay, bx, by, o.x, o.y, o.r)) return true;
+    }
+  }
+  return false;
+}
 
 function splash(x, y, n, big) {
   for (var i = 0; i < n; i++) {
@@ -2437,6 +2500,7 @@ function splash(x, y, n, big) {
 }
 
 function startFall(f, why) {
+  if (GOD && f === P) return;
   if (f.falling || !f.alive) return;
   f.falling = true; f.fallT = 0; f.fallWhy = why;
   if (f.disc) { f.disc.rider = null; f.disc = null; }
@@ -2444,9 +2508,10 @@ function startFall(f, why) {
   if (why === 'water') sndAt(f, 'splash'); else if (why === 'lava') sndAt(f, 'lava'); else sndAt(f, 'whistle');
   f.vx = 0; f.vy = 0;
 }
-function kill(f) { if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
+function kill(f) { if (GOD && f === P) return; if (f.alive && !f.falling) { f.alive = false; f.dead = true; } }
 
 function sever(v, name, p, hx, hy, att) {
+  if (GOD && v === P) return;
   v[name] = false;
   var dx = p.x - hx, dy = p.y - hy, d = Math.hypot(dx, dy) || 1;
   var sp = Math.min(att.axeSpeed, 14) * 0.55 + 2;
@@ -2493,9 +2558,9 @@ function blockCheck(att, def) {
     att.x + w.gx + ux * D.len, att.y + w.gy + uy * D.len);
   cx = c.wx - att.x; cy = c.wy - att.y; sx = c.sx - att.x; sy = c.sy - att.y; d = c.d;
   if (D.smash && (cx - w.gx) * ux + (cy - w.gy) * uy > 1.6) rad = 0.4;
-  if (w.def === WEAPONS.axe) {
-    // broad axe head can meet the shield even when the haft passes just outside it
-    var hx0 = att.x + w.gx + ux * 1.62, hy0 = att.y + w.gy + uy * 1.62;
+  if (w.def === WEAPONS.battleaxe) {
+    // broad battle axe head can meet the shield even when the haft passes just outside it
+    var hx0 = att.x + w.gx + ux * 1.87, hy0 = att.y + w.gy + uy * 1.87;
     c = shieldContact(s, hx0 + uy * 1.0, hy0 - ux * 1.0, hx0 - uy * 1.0, hy0 + ux * 1.0);
     if (c.d < d) { cx = c.wx - att.x; cy = c.wy - att.y; sx = c.sx - att.x; sy = c.sy - att.y; d = c.d; }
   }
@@ -2507,6 +2572,7 @@ function blockCheck(att, def) {
     }
   }
   if (d >= s.r + rad) return false;
+  if (weaponBlocked(att.x, att.y, att.x + sx, att.y + sy)) return false;
   var nx = sx - (s.cx - att.x), ny = sy - (s.cy - att.y), nl = Math.hypot(nx, ny) || 1;
   nx /= nl; ny /= nl;
   var pen = s.r + rad - d;
@@ -2518,11 +2584,17 @@ function blockCheck(att, def) {
   var vn = (vx - def.vx) * nx + (vy - def.vy) * ny;
   var imp = Math.max(0, -vn), w0 = w.w;
   if (heavyShieldHit(w) && (!D.chain || ball)) {
-    // the maul's momentum carries into the shield even if the haft brushed it first
+    var rvx0 = vx - def.vx, rvy0 = vy - def.vy, vSpd0 = Math.hypot(rvx0, rvy0);
+    var square = vSpd0 > 0.1 ? imp / vSpd0 : 0;
     var mimp = D.smash ? Math.max(imp, (w.peak || 0) * D.full / 14) :
-      Math.max(imp, ball ? Math.hypot(vx - def.vx, vy - def.vy) : Math.abs(w0) * D.head);
-    if (mimp > 5 && w.blockCd <= 0 && att.hitCd <= 0) { smashShield(att, def, mimp, nx, ny, att.x + cx, att.y + cy, w0); return true; }
-    if (D.smash) return false;
+      Math.max(imp, ball ? vSpd0 : Math.abs(w0) * D.head);
+    var mpw = 14 * mimp / D.full * (D.hands === 2 && !att.armL ? 0.55 : 1);
+    // only solid, reasonably square hits crack or break; glances just knock the shield aside
+    if (square >= 0.55 && mpw >= 5.5 && w.blockCd <= 0 && att.hitCd <= 0) {
+      smashShield(att, def, mimp, nx, ny, att.x + cx, att.y + cy, w0, square);
+      return true;
+    }
+    if (D.smash && mimp < 3) return false;
   }
   if (ball) {
     w.bx += nx * pen; w.by += ny * pen;
@@ -2545,9 +2617,7 @@ function blockCheck(att, def) {
     if (pw > 8) { var b = att.disc || att; b.vx -= bx / bl * 1.5; b.vy -= by / bl * 1.5; }
     chipBurst(att.x + cx, att.y + cy, 4, '#ffd890', -nx, -ny, 5);
     stats.blocks++; noteHit(def, att);
-    if (!heavyShieldHit(w)) {
-      def.shAsideT = 0.35; def.shieldMode = false;
-    }
+    def.shAsideT = 0.35; def.shieldMode = false;
     sndAt(def, 'clang');
   }
   return true;
@@ -2581,10 +2651,14 @@ function hitTarget(att, def) {
     for (var k = 0; k < D.zones.length; k++) {
       var z = D.zones[k];
       // v5.3: the axe handle only pushes; a body part centered along it is not cut by the nearby blades
-      if (D === WEAPONS.axe && z.type === 'edge') {
+      if ((D === WEAPONS.axe || D === WEAPONS.battleaxe) && z.type === 'edge') {
         var axeS = (px - w.gx) * ux + (py - w.gy) * uy;
         var axeL = Math.abs(-(px - w.gx) * uy + (py - w.gy) * ux);
-        if (axeS < 0.5 || axeL < 0.38 || (axeS < 1.3 && axeL < 0.7)) continue;
+        if (D === WEAPONS.battleaxe) {
+          if (axeS < 0.75 || axeL < 0.38 || (axeS < 1.55 && axeL < 0.7)) continue;
+        } else {
+          if (axeS < 0.5 || axeL < 0.22) continue;
+        }
       }
       var zl = z.l || 0, zox = -uy * zl, zoy = ux * zl; // v5.3: optional sideways offset (axe blades sit beside the haft)
       var c;
@@ -2609,7 +2683,8 @@ function hitTarget(att, def) {
     }
     // a thrust still gathering speed sinks in before it counts
     if (ct === 'point' && !D.twin && cand < 9.5 && (w.thrustT || 0) < 0.07 && att.extT > 0.7) { w.thrustT = (w.thrustT || 0) + 0.004; cand = 0; }
-    if (cand >= (D.twin ? 5.5 : D.hook ? 5 : 3) && !covered(att, def, p)) {
+    if (cand >= (D.twin ? 5.5 : D.hook ? 5 : 3) && !covered(att, def, p) &&
+        !weaponBlocked(att.x, att.y, p.x, p.y) && !weaponBlocked(att.x + w.gx, att.y + w.gy, p.x, p.y)) {
       // head and limbs take priority when the blow can take them off
       var score = cand + (name !== 'torso' && cand > 9.5 ? 20 : 0) + (name === 'head' && cand > 12.5 ? 10 : 0);
       if (!best || score > best) { best = score; bestP = cand; bestPart = name; bx = cx; by = cy; bvx = cvx; bvy = cvy; btype = ct; }
@@ -2624,7 +2699,7 @@ function hitTarget(att, def) {
     if (look.d < 0.3) bestPart = 'head';
   }
   if (!bestPart) {
-    if (haft && hsp > 5 && w.haftCd <= 0) {
+    if (haft && hsp > 5 && w.haftCd <= 0 && !weaponBlocked(att.x, att.y, def.x, def.y)) {
       w.haftCd = 0.35;
       var b = def.disc || def, sh = Math.min(2.2, hsp * haft.mult);
       b.vx += nx * sh; b.vy += ny * sh;
@@ -2643,8 +2718,15 @@ function hitTarget(att, def) {
   def.hits++; def.flash = 0.15;
   var vl = Math.hypot(bvx, bvy) || 1;
   var kx = nx * 0.6 + bvx / vl * 0.4, ky = ny * 0.6 + bvy / vl * 0.4, kl = Math.hypot(kx, ky) || 1;
-  knock(def, kx / kl, ky / kl, Math.min(power, 18) * 0.5 * D.push + 1.5);
-  def.stunT = power > 9.5 ? 0.35 : 0.2;
+  // v5.6: solid hit from a fighter on foot can knock a disc rider off
+  if (def.disc && !att.disc && power >= 7.5) {
+    dismount(def, true); def.mountCd = 1.4; stats.unseats++;
+    def.vx += kx / kl * (Math.min(power, 18) * 0.45 + 3); def.vy += ky / kl * (Math.min(power, 18) * 0.45 + 3);
+    def.knockT = 0.45;
+  } else {
+    knock(def, kx / kl, ky / kl, Math.min(power, 18) * 0.5 * D.push + 1.5);
+  }
+  def.stunT = btype === 'ball' ? Math.max(def.stunT, 0.42) : (power > 9.5 ? 0.35 : 0.2);
   if (def.wpn) def.wpn.recoil = 0.2;
   if (def.isAI) def.ai.retreatT = Math.max(def.ai.retreatT, 0.7 + Math.random() * 0.5);
   var dmg = 0, severed = false;
@@ -2655,7 +2737,7 @@ function hitTarget(att, def) {
     splash(wx, wy, power > 6 ? 7 : 2, false);
     if (power > 6) {
       dmg = bestPart === 'torso' ? (power > 15 ? 3 : power > 11.5 ? 2 : 1) : (power > 7.5 ? 1 : 0);
-      def.torso = Math.min(4, def.torso + dmg);
+      def.torso = Math.min(GOD && def === P ? 3 : 4, def.torso + dmg);
       if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); }
     }
   }
@@ -2705,6 +2787,9 @@ function finishArms(f) {
   }
   w.power = f.axeSpeed;
   var hd = axeHead(f);
+  if (f.armR && isArcWeapon(w) && w.vis && w.vis.init && !w.def.chain) {
+    hd = { x: f.x + w.vis.hx + Math.cos(w.vis.va) * w.def.head, y: f.y + w.vis.hy + Math.sin(w.vis.va) * w.def.head };
+  }
   f.trail.push({ x: hd.x, y: hd.y, sp: f.axeSpeed });
   if (f.trail.length > 22) f.trail.shift();
 }
@@ -2753,7 +2838,7 @@ function playerCommands() {
     else {
       // ignore the wobble of a stick springing back through centre
       if (mag > 0.3 || thrusty || Math.abs(wrap(aim - P.axeT)) < 1.2) P.axeT = aim;
-      P.extT = thrusty ? clamp((mag - 0.35) / 0.5, 0, 1) : clamp(0.6 + mag * 0.6, 0, 1);
+      P.extT = thrusty ? clamp(mag, 0, 1) : clamp(0.6 + mag * 0.6, 0, 1);
     }
   } else if (thrusty) P.extT = D.rest;
   if (P.bashReq) { doBash(P); P.bashHit = false; P.bashReq = false; }
@@ -2875,6 +2960,7 @@ function aiThink(f, o, dt) {
   }
   var goal = o;
   if (escGoal) goal = escGoal;
+  if (escGoal && escGoal.isPortal && f.disc && dist2(f, escGoal) < 9.5) requestDismount(f);
   if (ai.discGoal && !escGoal) goal = ai.discGoal;
   else if (escGoal) { /* keep escape goal */ }
 else if (!fleeing && ai.wGoal) goal = ai.wGoal;
@@ -2980,6 +3066,18 @@ else if (!fleeing && ai.wGoal) goal = ai.wGoal;
       ai.circleDir = offS >= 0 ? 1 : -1;
     }
     if (hasShield(f) && !ai.stroke && Math.abs(wrap(f.face + shieldRel(f) - toO)) < 0.7 && dist < 2.8 && ai.guardT <= 0 && Math.random() < 0.1) { f.bashReq = true; ai.guardT = 0.3; }
+    // rarely smash an unused heal kit as a denial move when healthy
+    if (canHit && !fleeing && !ai.stroke && ai.guardT <= 0 && f.armR && f.armL && f.torso === 0 && !f.shieldBroken && Math.random() < 0.015) {
+      for (var hi0 = 0; hi0 < map.heals.length; hi0++) {
+        var hk0 = map.heals[hi0];
+        if (!hk0.used && dist2(f, hk0) < reachA + 1.2) {
+          var toH = Math.atan2(hk0.y - f.y, hk0.x - f.x);
+          ai.stroke = { ph: 'wind', t: 0, side: 1, amp: 1.5, lead: 1.1, bold: false };
+          f.axeT = toH;
+          break;
+        }
+      }
+    }
     if (canHit && !fleeing && ai.guardT <= 0 && ai.retreatT <= 0 && !ai.stroke && dist < reachA + 1.6 && ai.coolT <= 0) {
       var cur = wrap(f.wpn.a - toO), sd2 = Math.abs(cur) > 0.4 ? (cur > 0 ? 1 : -1) : (Math.random() < 0.5 ? 1 : -1);
       // usually strike through the open side of the foe's shield
@@ -3042,6 +3140,9 @@ function stepFighter(f, dt) {
     f.x = d.x; f.y = d.y; f.vx = d.vx; f.vy = d.vy;
     var v = dv;
   } else {
+    var wKey = f.wpn.key;
+    if (wKey === 'daggers') { MAXV *= 1.15; ACC *= 1.15; }
+    else if (wKey === 'battleaxe' || wKey === 'maul' || wKey === 'zweihander' || wKey === 'lance') { MAXV *= 0.90; ACC *= 0.90; }
     var surf = inSurf(f.x, f.y) || lakeAt(f.x, f.y, 0) === 1;
     if (surf) { ACC *= 0.5; MAXV *= 0.5; }
     var icy = !surf && regionAt(f.x, f.y) === RT.tundra;
@@ -3076,9 +3177,40 @@ function stepFighter(f, dt) {
   f.flyT = Math.max(0, f.flyT - dt);
   f.shAsideT = Math.max(0, f.shAsideT - dt);
   f.pickCd = Math.max(0, f.pickCd - dt);
+  f.nopeCd = Math.max(0, (f.nopeCd || 0) - dt);
+  f.healFlash = Math.max(0, (f.healFlash || 0) - dt);
+  if (f.shieldCrackT > 0) {
+    f.shieldCrackT -= dt;
+    if (f.shieldCrackT <= 0) { f.shieldCrackT = 0; f.shieldCrack = false; }
+  }
   if (f.shAsideT > 0 || f.shieldBroken) f.shieldMode = false;
 
-  // hazards: deep water, lava, pits (riders float over them on the disc)
+  // v5.6: portal repels everything; discs bounce off hard and throw their rider
+  var po0 = map.portals[0];
+  if (po0 && po0.open && !f.falling && f.alive) {
+    var pdx = f.x - po0.x, pdy = f.y - po0.y, pd = Math.hypot(pdx, pdy);
+    if (pd < 10 && pd > 0.01) {
+      var pux = pdx / pd, puy = pdy / pd;
+      if (f.disc) {
+        if (pd < po0.r + 3.2) {
+          var d0 = f.disc;
+          d0.vx = pux * 16; d0.vy = puy * 16;
+          dismount(f, true);
+          f.vx = pux * 12; f.vy = puy * 12;
+          f.mountCd = 1.4; f.flyT = 0.35; f.knockT = 0.45;
+          sndAt(f, 'bash');
+        }
+      } else {
+        var pu = clamp(1 - (pd - po0.r) / 8, 0, 1);
+        // gentle at outer edge, strong struggle in the last couple body-lengths, still passable on foot
+        var pushSpd = (0.6 * pu + 3.8 * pu * pu * pu);
+        f.x += pux * pushSpd * dt; f.y += puy * pushSpd * dt;
+        collideObstacles(f);
+      }
+    }
+  }
+
+  // hazards: deep water, lava, pits (riders float over pits/water, lava kills riders)
   checkHazards(f);
 }
 
@@ -3169,7 +3301,8 @@ for (var i = 0; i < parts.length; i++) {
   }
   updateChips(dt);
   for (var ri = rings.length - 1; ri >= 0; ri--) { rings[ri].t += dt; if (rings[ri].t > 1.2) rings.splice(ri, 1); }
-  if (!round.over) updateExhaust();
+  for (var hi9 = 0; hi9 < map.heals.length; hi9++) if (map.heals[hi9].hitCd > 0) map.heals[hi9].hitCd = Math.max(0, map.heals[hi9].hitCd - dt);
+  if (!round.over) { updateExhaust(); updateSpray(dt); }
   updateCam(dt);
   updatePortalSeen();
   for (var mi = msgs.length - 1; mi >= 0; mi--) { msgs[mi].t += dt; if (msgs[mi].t > msgs[mi].dur) msgs.splice(mi, 1); }
@@ -3291,7 +3424,16 @@ function chopCheck(f) {
   if (!f.chopOn) f.chopOn = best;
   var sp = weaponPower(f);
   if (sp < CHOP_REARM && simTime - (f.chopLast || -9) > 0.26) { f.chopDone = false; f.chopSp = 0; }
-  if (!isDestructible(best)) return;
+  if (!isDestructible(best)) {
+    if (sp >= 5 && !f.chopDone) {
+      f.chopLast = simTime; f.chopDone = true;
+      if (D.chain) { w.bvx *= -0.35; w.bvy *= -0.35; } else w.w *= -0.25;
+      w.recoil = 0.08;
+      chipBurst(bc.x, bc.y, 4, '#b8b0a0', (h.x - f.x), (h.y - f.y), 4);
+      sndAt(f, 'clang');
+    }
+    return;
+  }
   if (sp < (D.smash ? 7 : CHOP_MIN) || f.chopDone) return;
   var dmg = (Math.min(sp, 18) - CHOP_MIN) * CHOP_K * D.chop;
   if (D.smash) dmg = Math.max(dmg, 90 + sp * 10);
@@ -3305,6 +3447,33 @@ function chopCheck(f) {
 }
 
 // shield bash does little to scenery
+function checkHealSmash(f) {
+  if (!f.alive || f.falling || !f.armR || f.shieldMode) return;
+  var w = f.wpn, D = w.def, h = axeHead(f);
+  var sp = weaponPower(f);
+  if (sp < 6.5) return;
+  for (var i = 0; i < map.heals.length; i++) {
+    var hk = map.heals[i];
+    if (hk.used || hk.hitCd > 0) continue;
+    if (Math.hypot(h.x - hk.x, h.y - hk.y) < h.r + 1.15) {
+      hk.hp = (hk.hp === undefined ? 3 : hk.hp) - 1;
+      hk.hitCd = 0.35;
+      var fx = hk.x - f.x, fy = hk.y - f.y, fl = Math.hypot(fx, fy) || 1;
+      if (D.chain) { w.bvx *= -0.3; w.bvy *= -0.3; } else w.w *= -0.25;
+      w.recoil = 0.08;
+      if (hk.hp <= 0) {
+        hk.used = true; hk.broken = true;
+        chipBurst(hk.x, hk.y, 16, '#5dff7a', fx / fl, fy / fl, 7);
+        chipBurst(hk.x, hk.y, 8, '#e8ffe8', fx / fl, fy / fl, 6);
+        sndAt(hk, 'crumble', 'wall');
+      } else {
+        chipBurst(hk.x, hk.y, 6, '#b8ffc4', fx / fl, fy / fl, 5);
+        sndAt(hk, 'chop');
+      }
+      return;
+    }
+  }
+}
 function bashChop(f) {
   if (f.bashT <= 0 || !hasShield(f) || f.bashObsDone) return;
   var s = shieldPos(f), list = nearObs(s.x, s.y);
@@ -3331,6 +3500,90 @@ function updateChips(dt) {
   }
 }
 
+function obsHashNum(o, k) {
+  var h = Math.imul((Math.round(o.x * 13) * 73856093) ^ (Math.round(o.y * 13) * 19349663) ^ ((o.seed || 7) * 83492791) ^ (k * 2654435761), 2246822519) >>> 0;
+  return (h % 10000) / 10000;
+}
+function ensureRockPoly(o) {
+  if (o.rPoly) return;
+  var n = 8 + Math.floor(obsHashNum(o, 1) * 4), pts = [], hi = [];
+  for (var i = 0; i < n; i++) {
+    var a = i / n * Math.PI * 2 + (obsHashNum(o, 10 + i) - 0.5) * 0.28;
+    var rr1 = o.r * (0.80 + obsHashNum(o, 30 + i) * 0.34);
+    pts.push([Math.cos(a) * rr1, Math.sin(a) * rr1]);
+    hi.push([Math.cos(a) * rr1 * 0.58 - o.r * 0.16, Math.sin(a) * rr1 * 0.58 - o.r * 0.18]);
+  }
+  o.rPoly = pts; o.rHi = hi;
+}
+function drawRockShape(c, o, px, dmg) {
+  ensureRockPoly(o);
+  var pts = o.rPoly, hi = o.rHi, i;
+  c.save(); c.translate(o.x, o.y);
+  // shadow
+  c.beginPath();
+  for (i = 0; i < pts.length; i++) { if (i === 0) c.moveTo(pts[i][0] + 0.16, pts[i][1] + 0.22); else c.lineTo(pts[i][0] + 0.16, pts[i][1] + 0.22); }
+  c.closePath(); c.fillStyle = 'rgba(0,0,0,0.24)'; c.fill();
+  // base irregular rock
+  c.beginPath();
+  for (i = 0; i < pts.length; i++) { if (i === 0) c.moveTo(pts[i][0], pts[i][1]); else c.lineTo(pts[i][0], pts[i][1]); }
+  c.closePath();
+  c.fillStyle = o.fill ? '#575148' : '#655f56'; c.fill();
+  // shaded lower-right facet via clip
+  c.save(); c.clip();
+  c.beginPath();
+  for (i = 0; i < hi.length; i++) { if (i === 0) c.moveTo(hi[i][0], hi[i][1]); else c.lineTo(hi[i][0], hi[i][1]); }
+  c.closePath(); c.fillStyle = o.fill ? '#6e675c' : '#80796e'; c.fill();
+  if (dmg > 0) {
+    c.fillStyle = 'rgba(10,8,6,' + (0.42 * dmg).toFixed(3) + ')';
+    c.fillRect(-o.r * 1.3, -o.r * 1.3, o.r * 2.6, o.r * 2.6);
+  }
+  c.restore();
+  c.strokeStyle = '#2d2924'; c.lineWidth = 2 * px; c.lineJoin = 'round'; c.stroke();
+  if (dmg > 0) {
+    c.strokeStyle = 'rgba(15,12,10,0.85)'; c.lineWidth = (1 + dmg) * px; c.beginPath();
+    var nc3 = Math.ceil(dmg * 4);
+    for (var c3 = 0; c3 < nc3; c3++) { var ab = (o.seed || 3) + c3 * 1.9; c.moveTo(0, 0); c.lineTo(Math.cos(ab) * o.r * 0.85, Math.sin(ab) * o.r * 0.85); }
+    c.stroke();
+  }
+  c.restore();
+}
+var LEAF_COLS = ['#213f1c', '#2b4f23', '#35612a', '#427332', '#264920'];
+function ensureTreeBlobs(o) {
+  if (o.blobs) return;
+  var n = 5 + Math.floor(obsHashNum(o, 2) * 3), arr = [];
+  for (var i = 0; i < n; i++) {
+    var a = i / n * Math.PI * 2 + (obsHashNum(o, 50 + i) - 0.5) * 0.6;
+    var d = o.r * (0.28 + obsHashNum(o, 70 + i) * 0.34);
+    var br = o.r * (0.48 + obsHashNum(o, 90 + i) * 0.24);
+    var col = LEAF_COLS[Math.floor(obsHashNum(o, 110 + i) * LEAF_COLS.length)];
+    arr.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, r: br, col: col });
+  }
+  // top highlight blob
+  arr.push({ x: -o.r * 0.16, y: -o.r * 0.18, r: o.r * 0.46, col: '#4e833a' });
+  o.blobs = arr;
+}
+function drawTreeShape(c, o, px, dmg) {
+  ensureTreeBlobs(o);
+  var bs = o.blobs, i;
+  c.save(); c.translate(o.x, o.y);
+  // soft shadow
+  c.beginPath(); c.arc(0.22, 0.28, o.r * 1.12, 0, 6.2832); c.fillStyle = 'rgba(0,0,0,0.26)'; c.fill();
+  // base dark canopy
+  c.beginPath(); c.arc(0, 0, o.r * 0.96, 0, 6.2832); c.fillStyle = '#1b3417'; c.fill();
+  for (i = 0; i < bs.length; i++) {
+    var b = bs[i];
+    c.beginPath(); c.arc(b.x, b.y, b.r, 0, 6.2832); c.fillStyle = b.col; c.fill();
+  }
+  if (dmg > 0) {
+    c.beginPath(); c.arc(0, 0, o.r * 1.1, 0, 6.2832); c.fillStyle = 'rgba(20,12,4,' + (0.48 * dmg).toFixed(3) + ')'; c.fill();
+    c.strokeStyle = 'rgba(18,12,6,0.82)'; c.lineWidth = (1.1 + dmg) * px;
+    c.beginPath();
+    var nc2 = Math.ceil(dmg * 4);
+    for (var c2 = 0; c2 < nc2; c2++) { var aa = (o.seed || 5) + c2 * 1.7; c.moveTo(Math.cos(aa) * o.r * 0.15, Math.sin(aa) * o.r * 0.15); c.lineTo(Math.cos(aa + 0.3) * o.r * 0.95, Math.sin(aa + 0.3) * o.r * 0.95); }
+    c.stroke();
+  }
+  c.restore();
+}
 function drawRubbleAndDestructibles() {
   var z = cam.zoom;
   // rubble decals
@@ -3384,32 +3637,9 @@ function drawRubbleAndDestructibles() {
       }
       ctx.restore();
     } else if (o.kind === 'tree') {
-      ctx.beginPath(); ctx.arc(o.x + 0.2, o.y + 0.25, o.r * 1.15, 0, 6.2832); ctx.fillStyle = 'rgba(0,0,0,0.28)'; ctx.fill();
-      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 1.15, 0, 6.2832); ctx.fillStyle = '#24401f'; ctx.fill();
-      ctx.beginPath(); ctx.arc(o.x - o.r * 0.2, o.y - o.r * 0.2, o.r * 0.75, 0, 6.2832); ctx.fillStyle = '#345a2a'; ctx.fill();
-      ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 0.22, 0, 6.2832); ctx.fillStyle = '#4a3522'; ctx.fill();
-      if (dmg > 0) {
-        ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 1.15, 0, 6.2832); ctx.fillStyle = 'rgba(20,12,4,' + (0.5 * dmg).toFixed(3) + ')'; ctx.fill();
-        // notches cut into the trunk
-        ctx.fillStyle = '#c9a46a';
-        ctx.beginPath(); ctx.arc(o.x, o.y, o.r * (0.08 + 0.16 * dmg), 0, 6.2832); ctx.fill();
-        ctx.strokeStyle = 'rgba(10,8,4,0.8)'; ctx.lineWidth = (1 + dmg) / z;
-        ctx.beginPath();
-        var nc2 = Math.ceil(dmg * 4);
-        for (var c2 = 0; c2 < nc2; c2++) { var aa = o.seed + c2 * 1.7; ctx.moveTo(o.x + Math.cos(aa) * o.r * 0.25, o.y + Math.sin(aa) * o.r * 0.25); ctx.lineTo(o.x + Math.cos(aa + 0.3) * o.r * 1.05, o.y + Math.sin(aa + 0.3) * o.r * 1.05); }
-        ctx.stroke();
-      }
+      drawTreeShape(ctx, o, 1 / z, dmg);
     } else {
-      ctx.beginPath(); ctx.arc(o.x + 0.15, o.y + 0.2, o.r, 0, 6.2832); ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.fill();
-      ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, 6.2832); ctx.fillStyle = o.fill ? '#5d564b' : '#6b655c'; ctx.fill(); ctx.strokeStyle = '#34302a'; ctx.lineWidth = 2 / z; ctx.stroke();
-      if (!o.fill && o.r > 1.6) { ctx.beginPath(); ctx.arc(o.x, o.y, o.r * 0.6, 0, 6.2832); ctx.strokeStyle = '#5a554c'; ctx.stroke(); }
-      if (dmg > 0) {
-        ctx.beginPath(); ctx.arc(o.x, o.y, o.r, 0, 6.2832); ctx.fillStyle = 'rgba(10,8,6,' + (0.45 * dmg).toFixed(3) + ')'; ctx.fill();
-        ctx.strokeStyle = 'rgba(15,12,10,0.85)'; ctx.lineWidth = (1 + dmg) / z; ctx.beginPath();
-        var nc3 = Math.ceil(dmg * 4);
-        for (var c3 = 0; c3 < nc3; c3++) { var ab = o.seed + c3 * 1.9; ctx.moveTo(o.x, o.y); ctx.lineTo(o.x + Math.cos(ab) * o.r * 0.95, o.y + Math.sin(ab) * o.r * 0.95); }
-        ctx.stroke();
-      }
+      drawRockShape(ctx, o, 1 / z, dmg);
     }
   }
 }
@@ -3587,7 +3817,7 @@ var ARC_POSE = [
   [ 150, 118, 0.90, -1.00],
   [ 180, 118, 0.92, -1.00]
 ];
-function isArcWeapon(w) { return w.key === 'axe' || w.key === 'flail' || w.key === 'maul' || w.key === 'zweihander'; }
+function isArcWeapon(w) { return w.key === 'axe' || w.key === 'battleaxe' || w.key === 'flail' || w.key === 'maul' || w.key === 'zweihander'; }
 function arcPoseAt(q, out) {
   var i = 0;
   while (i < ARC_POSE.length - 2 && q > ARC_POSE[i + 1][0]) i++;
@@ -3720,52 +3950,52 @@ function drawShape(key, x, y, a, hot, sc, VA) {
   ctx.save(); ctx.translate(x, y); ctx.rotate(a); if (sc !== 1) ctx.scale(sc, sc);
 ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
   if (w.key === 'axe') {
-    // v5.3.1: classic symmetrical labrys: concave top and bottom curves, convex outer edges, round top knob
-    if (VA) {
-      ctx.save();
-      var vlen = Math.hypot(1.62 - VA.ls, VA.ll), vang = Math.atan2(-VA.ll, 1.62 - VA.ls);
-      ctx.translate(VA.ls, VA.ll); ctx.rotate(vang);
+    // v5.6: fast one-handed axe with small crescent double blades (sketch6 left)
+    var AC1 = 1.44;
+    seg(D.butt, 0, 1.62, 0, '#7c4d2b', 0.14);
+    seg(D.butt, 0, 0.26, 0, '#22201d', 0.165);
+    seg(AC1 - 0.14, 0, AC1 + 0.12, 0, '#22201d', 0.175);
+    for (var sd1 = -1; sd1 <= 1; sd1 += 2) {
+      ctx.beginPath();
+      ctx.moveTo(AC1 - 0.09, sd1 * 0.08);
+      ctx.lineTo(AC1 - 0.14, sd1 * 0.18);
+      ctx.lineTo(AC1 - 0.36, sd1 * 0.42);
+      ctx.quadraticCurveTo(AC1 + 0.03, sd1 * 0.56, AC1 + 0.40, sd1 * 0.42);
+      ctx.lineTo(AC1 + 0.15, sd1 * 0.18);
+      ctx.lineTo(AC1 + 0.11, sd1 * 0.08);
+      ctx.closePath();
+      ctx.fillStyle = hot ? '#f0b86e' : '#c9ccd1'; ctx.fill();
+      ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.15; ctx.lineJoin = 'miter'; ctx.stroke();
+      // edge sheen
+      ctx.beginPath();
+      ctx.moveTo(AC1 - 0.35, sd1 * 0.42);
+      ctx.quadraticCurveTo(AC1 + 0.03, sd1 * 0.55, AC1 + 0.39, sd1 * 0.42);
+      ctx.strokeStyle = hot ? '#fff2c8' : '#f2f4f0'; ctx.lineWidth = 0.045; ctx.stroke();
     }
-    ctx.lineJoin = 'round'; ctx.lineCap = 'butt';
-    ctx.fillStyle = '#6b4a2b'; ctx.strokeStyle = '#2a2018'; ctx.lineWidth = lw;
-    var HB = VA ? -0.55 : D.butt;
-    var HE = VA ? vlen + 0.05 : 2.0;
-    var HG0 = VA ? -0.43 : D.butt;
-    ctx.beginPath(); ctx.rect(HB, -0.065, HE - HB, 0.13); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#7a1f1a';
-    ctx.beginPath(); ctx.rect(HG0, -0.095, VA ? 0.72 : 0.52, 0.19); ctx.fill();
-    ctx.strokeStyle = '#2a1a12'; ctx.stroke();
-    ctx.beginPath();
-    for (var gw = 0; gw < 3; gw++) { var gwx = HG0 + 0.13 + gw * (VA ? 0.19 : 0.13); ctx.moveTo(gwx, -0.09); ctx.lineTo(gwx, 0.09); }
-    ctx.stroke();
-    circle(HB, 0, 0.11, '#3a3a38', '#1e1e1c', lw);
-    if (VA) ctx.restore();
-
-    // One lobe, mirrored across both axes. Coordinates: [along the haft, sideways] around the head centre (1.62, 0).
-    var AC = 1.62;
+  } else if (w.key === 'battleaxe') {
+    // v5.6: rare two-handed battle axe (classic labrys head with ~15% longer haft)
+    var AC = 1.87;
+    seg(D.butt, 0, 2.21, 0, '#6b4a2b', 0.18);
+    seg(D.butt, 0, 0.32, 0, '#3a2a1e', 0.20);
     for (var sd = -1; sd <= 1; sd += 2) {
-      ctx.beginPath(); ctx.moveTo(AC - 0.22, 0);
+      ctx.beginPath();
+      ctx.moveTo(AC - 0.22, 0);
       ctx.bezierCurveTo(AC - 0.22, sd * 0.43, AC - 0.35, sd * 0.62, AC - 0.80, sd * 0.82);
       ctx.bezierCurveTo(AC - 0.53, sd * 1.025, AC - 0.28, sd * 1.08, AC, sd * 1.08);
       ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.53, sd * 1.025, AC + 0.80, sd * 0.82);
       ctx.bezierCurveTo(AC + 0.35, sd * 0.62, AC + 0.22, sd * 0.43, AC + 0.22, 0);
       ctx.closePath();
-      var ag = ctx.createLinearGradient(0, 0, 0, sd * 1.08);
-      ag.addColorStop(0, hot ? '#d9a64e' : '#858984');
-      ag.addColorStop(0.65, steel);
-      ag.addColorStop(1, hot ? '#ffe5a3' : '#c9cbc4');
-      ctx.fillStyle = ag; ctx.fill();
-
-      // sharpened band following the whole convex cutting edge
-      ctx.beginPath(); ctx.moveTo(AC - 0.80, sd * 0.82);
-      ctx.bezierCurveTo(AC - 0.53, sd * 1.025, AC - 0.28, sd * 1.08, AC, sd * 1.08);
-      ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.53, sd * 1.025, AC + 0.80, sd * 0.82);
-      ctx.bezierCurveTo(AC + 0.40, sd * 0.86, AC + 0.24, sd * 0.91, AC, sd * 0.91);
-      ctx.bezierCurveTo(AC - 0.24, sd * 0.91, AC - 0.40, sd * 0.86, AC - 0.80, sd * 0.82);
+      ctx.fillStyle = hot ? '#e6a05c' : '#858985'; ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(AC - 0.78, sd * 0.81);
+      ctx.bezierCurveTo(AC - 0.52, sd * 1.02, AC - 0.28, sd * 1.08, AC, sd * 1.08);
+      ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.52, sd * 1.02, AC + 0.78, sd * 0.81);
+      ctx.bezierCurveTo(AC + 0.47, sd * 0.90, AC + 0.24, sd * 0.92, AC, sd * 0.92);
+      ctx.bezierCurveTo(AC - 0.24, sd * 0.92, AC - 0.47, sd * 0.90, AC - 0.78, sd * 0.81);
       ctx.closePath();
-      ctx.fillStyle = hot ? '#fff2c0' : '#f6f6f0'; ctx.fill();
-
-      ctx.beginPath(); ctx.moveTo(AC - 0.22, 0);
+      ctx.fillStyle = hot ? '#ffe7b3' : '#e0e3dc'; ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(AC - 0.22, 0);
       ctx.bezierCurveTo(AC - 0.22, sd * 0.43, AC - 0.35, sd * 0.62, AC - 0.80, sd * 0.82);
       ctx.bezierCurveTo(AC - 0.53, sd * 1.025, AC - 0.28, sd * 1.08, AC, sd * 1.08);
       ctx.bezierCurveTo(AC + 0.28, sd * 1.08, AC + 0.53, sd * 1.025, AC + 0.80, sd * 0.82);
@@ -3773,12 +4003,11 @@ ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
       ctx.closePath();
       ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw * 1.2; ctx.lineJoin = 'miter'; ctx.miterLimit = 4; ctx.stroke();
     }
-    // small centre socket and round knob on top
     ctx.fillStyle = '#454643'; ctx.strokeStyle = '#1e1e1c'; ctx.lineWidth = lw;
     ctx.beginPath(); ctx.rect(AC - 0.24, -0.085, 0.48, 0.17); ctx.fill(); ctx.stroke();
     circle(AC, 0, 0.045, '#c9cbc4');
-    circle(2.02, 0, 0.125, '#777a74', '#1e1e1c', lw * 1.2);
-    circle(2.05, 0, 0.055, steel);
+    circle(2.27, 0, 0.125, '#777a74', '#1e1e1c', lw * 1.2);
+    circle(2.30, 0, 0.055, steel);
   } else if (w.key === 'maul' || w.key === 'daggers' || w.key === 'sickle') {
     drawNewShape(key, D, steel, lw, hot);
   } else if (w.key === 'sword' || w.key === 'zweihander') {
@@ -3908,17 +4137,23 @@ function drawFighter(f) {
 
 function drawTrail(f) {
   if (!f.armR || f.trail.length < 2 || f.falling || !f.alive) return;
-  ctx.lineCap = 'butt';
+  ctx.lineCap = 'round';
   for (var t = 1; t < f.trail.length; t++) {
     var a0 = f.trail[t - 1], a1 = f.trail[t];
-    if (a1.sp < 4) continue;
-    var u = t / f.trail.length, hot = a1.sp > 12.5;
-    ctx.globalAlpha = clamp((a1.sp - 4) / 9, 0, 1) * (hot ? 0.7 : 0.4) * u;
-    ctx.strokeStyle = hot ? '#ff5a1e' : a1.sp > 9.5 ? '#ffc040' : '#cfe4f0';
-    ctx.lineWidth = (hot ? 0.55 : 0.35) * (0.4 + 0.6 * u);
+    if (a1.sp < 3.5) continue;
+    var u = t / f.trail.length, k = clamp((a1.sp - 3.5) / 10.5, 0, 1), hot = a1.sp > 12.5;
+    ctx.globalAlpha = k * (hot ? 0.85 : 0.55) * u;
+    ctx.strokeStyle = hot ? '#ff7426' : a1.sp > 9.5 ? '#ffd255' : '#e6f2ff';
+    ctx.lineWidth = (0.22 + 0.45 * k) * (0.35 + 0.65 * u);
     ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y); ctx.stroke();
+    if (hot && u > 0.4) {
+      ctx.globalAlpha = 0.6 * k * u;
+      ctx.strokeStyle = '#fff5d0';
+      ctx.lineWidth = 0.16 * u;
+      ctx.beginPath(); ctx.moveTo(a0.x, a0.y); ctx.lineTo(a1.x, a1.y); ctx.stroke();
+    }
   }
-  ctx.globalAlpha = 1; ctx.lineCap = 'round';
+  ctx.globalAlpha = 1;
 }
 
 function polyPath(pts) {
@@ -3940,14 +4175,85 @@ function drawDisc(d) {
   circle(0, 0, d.r * 0.62, null, rgb + (0.8 * pulse) + ')', 2 / z);
   if (d.tier === 2) circle(0, 0, d.r * 0.4, null, 'rgba(255,190,150,' + pulse + ')', 2 / z);
   circle(0, 0, d.r * 0.18, TR.col);
-  drawPips(d.id, d.r * 1.0, TR.col, 0.16);
+  // v5.6: small rim pointer showing where the rider is steering
+  if (d.rider && d.rider.mv && d.rider.mv.m > 0.12) {
+    var sa = Math.atan2(d.rider.mv.y, d.rider.mv.x);
+    ctx.save(); ctx.rotate(sa);
+    ctx.beginPath();
+    ctx.moveTo(d.r + 0.34, 0);
+    ctx.lineTo(d.r - 0.04, -0.22);
+    ctx.lineTo(d.r - 0.04, 0.22);
+    ctx.closePath();
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.strokeStyle = '#141414'; ctx.lineWidth = 1.6 / z; ctx.stroke();
+    ctx.restore();
+  }
 ctx.restore();
 }
 
 // ---------- v5.4: pooled disc exhaust and portal effects ----------
 var EX_CAP = 390, EX_LIFE = 0.75, exhaust = [], exHead = 0;
 for (var exi = 0; exi < EX_CAP; exi++) exhaust.push({ ax: 0, ay: 0, x: 0, y: 0, nx: 0, ny: 0, born: -99, tier: 0, alpha: 0 });
-function clearExhaust() { for (var i = 0; i < EX_CAP; i++) exhaust[i].born = -99; exHead = 0; }
+var SPRAY_CAP = 180, spray = [], spHead = 0;
+for (var spi = 0; spi < SPRAY_CAP; spi++) spray.push({ x: 0, y: 0, vx: 0, vy: 0, r: 0, life: 0, max: 0.4 });
+function overWater(x, y) { return coastSD(x, y) < 0 || lakeAt(x, y, 0) > 0; }
+function clearExhaust() {
+  for (var i = 0; i < EX_CAP; i++) exhaust[i].born = -99; exHead = 0;
+  for (var j = 0; j < SPRAY_CAP; j++) spray[j].life = 0; spHead = 0;
+}
+function updateSpray(dt) {
+  for (var i = 0; i < SPRAY_CAP; i++) {
+    var q = spray[i];
+    if (q.life <= 0) continue;
+    q.life -= dt;
+    q.x += q.vx * dt; q.y += q.vy * dt;
+    var dr = Math.exp(-3.5 * dt); q.vx *= dr; q.vy *= dr;
+    q.r += dt * 0.45;
+  }
+  for (var di = 0; di < map.discs.length; di++) {
+    var d = map.discs[di];
+    var sp = Math.hypot(d.vx, d.vy);
+    if (sp < 3.5 || !overWater(d.x, d.y)) continue;
+    var k = clamp((sp - 3.5) / 14, 0, 1);
+    var bx = -d.vx / sp, by = -d.vy / sp, nx = -by, ny = bx;
+    var count = 1 + Math.floor(k * 3);
+    for (var c = 0; c < count; c++) {
+      var p0 = spray[spHead]; spHead = (spHead + 1) % SPRAY_CAP;
+      var fan = (Math.random() - 0.5) * (0.7 + 0.9 * k);
+      var back = 0.85 + Math.random() * 0.45;
+      p0.x = d.x + bx * back + nx * fan * 0.45;
+      p0.y = d.y + by * back + ny * fan * 0.45;
+      var spd0 = (2.2 + 5.5 * k) * (0.6 + Math.random() * 0.6);
+      p0.vx = (bx + nx * fan * 0.65) * spd0;
+      p0.vy = (by + ny * fan * 0.65) * spd0;
+      p0.r = 0.14 + 0.24 * k + Math.random() * 0.10;
+      p0.max = 0.26 + 0.24 * k;
+      p0.life = p0.max;
+    }
+  }
+}
+function drawSpray() {
+  ctx.save();
+  for (var b = 0; b < 3; b++) {
+    var any = false;
+    ctx.beginPath();
+    for (var i = 0; i < SPRAY_CAP; i++) {
+      var q = spray[i];
+      if (q.life <= 0) continue;
+      var u = q.life / q.max;
+      if (Math.min(2, Math.floor((1 - u) * 3)) !== b) continue;
+      if (!inView(q.x, q.y, q.r + 1)) continue;
+      ctx.moveTo(q.x + q.r, q.y);
+      ctx.arc(q.x, q.y, q.r, 0, 6.2832);
+      any = true;
+    }
+    if (!any) continue;
+    ctx.globalAlpha = (1 - b * 0.3) * 0.65;
+    ctx.fillStyle = b === 0 ? '#ffffff' : b === 1 ? '#e2f6ff' : '#bce6f8';
+    ctx.fill();
+  }
+  ctx.restore();
+}
 function updateExhaust() {
   for (var i = 0; i < all.length; i++) {
     var f = all[i], d = f.disc;
@@ -4032,7 +4338,7 @@ function drawPortal(po) {
       for (var j = 0; j <= 24; j++) {
         var u = j / 24;
         var rad = R * (0.20 + (layer ? 0.95 : 1.30) * u);
-        var ang = k * Math.PI / 2 - t * (1.35 + (layer ? 0.25 : 0)) + u * 3.5 + layer * 0.35;
+        var ang = k * Math.PI / 2 + t * (1.35 + (layer ? 0.25 : 0)) - u * 3.5 + layer * 0.35;
         var width = R * (layer ? 0.055 : 0.19) * Math.sin(Math.PI * u);
         var ca = Math.cos(ang), sa = Math.sin(ang);
         left[j][0] = ca * (rad - width); left[j][1] = sa * (rad - width);
@@ -4050,26 +4356,26 @@ function drawPortal(po) {
   ctx.globalAlpha = opening;
   circle(0, 0, R * 0.43, '#10051f');
 
-  // dust and smoke spiralling inward, visible even in the early rounds
+  // v5.6: dust and sparks streaming outward to show repulsion
   if (!ATMO.sprites) atmoInit();
   for (var n = 0; n < 22; n++) {
-    var ph = (t * (0.36 + (n % 4) * 0.045) + n / 22) % 1;
-    var rr0 = R * (0.18 + 3.15 * Math.pow(1 - ph, 1.15));
-    var aa = n * 2.39996 - t * 0.7 - ph * ph * 3.8;
+    var ph = (t * (0.40 + (n % 4) * 0.05) + n / 22) % 1;
+    var rr0 = R * (0.32 + 3.15 * Math.pow(ph, 1.1));
+    var aa = n * 2.39996 + t * 0.65 - ph * ph * 2.2;
     var xx = Math.cos(aa) * rr0, yy = Math.sin(aa) * rr0;
     var fadeP = Math.sin(ph * Math.PI) * opening;
     if (n % 3 === 0) {
-      var sz = 1.1 + 0.8 * (1 - ph);
+      var sz = 0.9 + 1.0 * ph;
       ctx.globalAlpha = 0.32 * fadeP;
       ctx.drawImage(ATMO.sprites.cloudDark, xx - sz / 2, yy - sz / 2, sz, sz);
     } else {
       ctx.globalAlpha = 0.75 * fadeP;
       ctx.strokeStyle = n % 2 ? '#e4c7ff' : '#c9bca5';
       ctx.lineWidth = 0.075;
-      var tail = 0.30 + 0.30 * ph;
+      var tail = 0.30 + 0.35 * ph;
       ctx.beginPath();
       ctx.moveTo(xx, yy);
-      ctx.lineTo(Math.cos(aa + 0.10) * (rr0 + tail), Math.sin(aa + 0.10) * (rr0 + tail));
+      ctx.lineTo(Math.cos(aa - 0.08) * Math.max(0.2, rr0 - tail), Math.sin(aa - 0.08) * Math.max(0.2, rr0 - tail));
       ctx.stroke();
     }
   }
@@ -4099,28 +4405,35 @@ function drawPortal(po) {
   ctx.restore();
 }
 function portalPull(q, dt, strength) {
+  // v5.6: portal repels particles outward
   var po = map.portals[0];
   if (!po || !po.open) return;
-  var dx = po.x - q.x, dy = po.y - q.y, d2 = dx * dx + dy * dy;
-  if (d2 >= 64) return;
+  var dx = q.x - po.x, dy = q.y - po.y, d2 = dx * dx + dy * dy;
+  if (d2 >= 64 || d2 < 1e-4) return;
   var d = Math.sqrt(d2);
-  if (d < 0.35) {
-    q.x = po.x; q.y = po.y;
-    if (q.life !== undefined) q.life = 0;
-    return;
-  }
-  var k = 1 - d / 8, move = Math.min(d, strength * (1.2 + 5.5 * k) * dt);
-  q.x += dx / d * move - dy / d * 1.6 * k * dt;
-  q.y += dy / d * move + dx / d * 1.6 * k * dt;
+  var k = 1 - d / 8, move = strength * (1.4 + 6.0 * k) * dt;
+  q.x += dx / d * move - dy / d * 1.2 * k * dt;
+  q.y += dy / d * move + dx / d * 1.2 * k * dt;
 }
 function drawHeal(h) {
   if (h.used) return;
-  var z = cam.zoom, pulse = 0.7 + 0.3 * Math.sin(simTime * 3 + h.x);
+  var z = cam.zoom, dmg = h.maxHp ? clamp(1 - (h.hp || 0) / h.maxHp, 0, 1) : 0;
+  var pulse = (0.7 + 0.3 * Math.sin(simTime * 3 + h.x)) * (1 - 0.55 * dmg);
   ctx.save(); ctx.translate(h.x, h.y);
   ctx.globalAlpha = 0.25 * pulse; circle(0, 0, 1.7, '#5dff7a'); ctx.globalAlpha = 1;
-  circle(0, 0, 1.15, 'rgba(230,255,235,0.9)', '#1f8a3a', 2 / z);
-  ctx.fillStyle = '#22b544';
+  circle(0, 0, 1.15, dmg > 0 ? 'rgba(210,235,215,0.88)' : 'rgba(230,255,235,0.9)', '#1f8a3a', 2 / z);
+  ctx.fillStyle = dmg > 0 ? '#1e9a3c' : '#22b544';
   ctx.fillRect(-0.22, -0.75, 0.44, 1.5); ctx.fillRect(-0.75, -0.22, 1.5, 0.44);
+  if (dmg > 0) {
+    ctx.strokeStyle = '#18241a'; ctx.lineWidth = Math.max(0.06, 1.6 / z);
+    ctx.beginPath();
+    ctx.moveTo(-0.85, -0.5); ctx.lineTo(-0.15, -0.05); ctx.lineTo(0.45, 0.72);
+    if (dmg > 0.45) {
+      ctx.moveTo(0.75, -0.6); ctx.lineTo(0.1, 0.08); ctx.lineTo(-0.55, 0.8);
+      ctx.moveTo(-0.15, -0.05); ctx.lineTo(0.85, 0.12);
+    }
+    ctx.stroke();
+  }
   ctx.restore();
 }
 function drawMsgs() {
@@ -4152,13 +4465,15 @@ function drawWorld() {
   for (var pi4 = 0; pi4 < map.portals.length; pi4++) if (inView(map.portals[pi4].x, map.portals[pi4].y, 8)) drawPortal(map.portals[pi4]);
   for (var hi4 = 0; hi4 < map.heals.length; hi4++) if (inView(map.heals[hi4].x, map.heals[hi4].y, 3)) drawHeal(map.heals[hi4]);
   drawExhaust();
+  drawSpray();
   for (var di = 0; di < map.discs.length; di++) if (inView(map.discs[di].x, map.discs[di].y, 3)) drawDisc(map.discs[di]);
 
   for (var rr0 = 0; rr0 < rings.length; rr0++) {
     var rg = rings[rr0];
     ctx.globalAlpha = clamp(1 - rg.t / 1.2, 0, 1) * 0.8;
-    circle(rg.x, rg.y, 0.6 + rg.t * 3.2, null, '#bfe6f5', 2.5 / z);
-    circle(rg.x, rg.y, 0.3 + rg.t * 1.8, null, '#bfe6f5', 1.5 / z);
+    var rcol = rg.kind === 'heal' ? '#6dff8e' : '#bfe6f5';
+    circle(rg.x, rg.y, 0.6 + rg.t * 3.2, null, rcol, 2.5 / z);
+    circle(rg.x, rg.y, 0.3 + rg.t * 1.8, null, rcol, 1.5 / z);
   }
   ctx.globalAlpha = 1;
 
@@ -4469,23 +4784,27 @@ function lostList(f) {
 }
 
 function drawHud() {
-  var x = 12, y = 14;
-  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x - 4, y - 4, 150, 34);
-  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
-  // swing power remains a visual meter only
-  var pw = clamp(Math.max(P.axeSpeed, P.off ? P.off.power : 0) / 14, 0, 1);
-  ctx.fillStyle = '#3a3028'; ctx.fillRect(x, y + 15, 140, 9);
-  ctx.fillStyle = pw > 9.5 / 14 ? '#c8402c' : '#c9a45a'; ctx.fillRect(x, y + 15, 140 * pw, 9);
-  ctx.fillStyle = '#e8dcc0'; ctx.font = 'bold 12px sans-serif';
+  // v5.6: no tip-speed meter; speed shows on the weapon streak itself
+  var x = 12, y = 26;
+  ctx.fillStyle = '#e8dcc0'; ctx.textAlign = 'left';
   ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineJoin = 'round';
-  var hl = 'ROUND ' + run.round; // v5.3: no enemies-left counter
-  ctx.font = 'bold 13px sans-serif'; ctx.strokeText(hl, x, y + 45); ctx.fillText(hl, x, y + 45);
+  var hl = 'ROUND ' + run.round;
+  ctx.font = 'bold 14px sans-serif'; ctx.strokeText(hl, x, y); ctx.fillText(hl, x, y);
+  if (paused && !round.over) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(8,10,14,0.45)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.font = 'bold 34px sans-serif';
+    ctx.strokeStyle = 'rgba(0,0,0,0.8)'; ctx.lineWidth = 5;
+    ctx.strokeText('PAUSED', W / 2, H * 0.46);
+    ctx.fillStyle = '#f4e8c8'; ctx.fillText('PAUSED', W / 2, H * 0.46);
+    ctx.restore();
+  }
   ctx.font = '11px sans-serif';
   // v5.3: no status, injury or enemy information during play
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.5';
+    var vt = 'Bile v5.6';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -4695,6 +5014,9 @@ var SND = {
     var v = clamp(k / 14, 0.4, 1);
     tone({ f0: 120, f1: 35, dur: 0.35, vol: 0.7 * v });
     nBurst({ type: 'lowpass', f0: 900, f1: 150, dur: 0.3, vol: 0.6 * v });
+  },
+  nope: function () {
+    tone({ f: 145, f1: 92, dur: 0.11, wave: 'triangle', gain: 0.16 });
   },
   pickup: function () {
     if (!sfxReady() || !voiceOk()) return; sfxCount('pickup');
@@ -4936,6 +5258,38 @@ function humUpdate() {
   }
   SFX.humGain = discLoops.length ? discLoops[0].g : null;
 
+  // v5.6: water rooster-tail hiss for fast discs over water
+  var bestSp = 0, bestDisc = null, bestA = null;
+  if (!round.over && !SFX.muted && map && map.discs) {
+    for (var si0 = 0; si0 < map.discs.length; si0++) {
+      var sd0 = map.discs[si0], ssp = Math.hypot(sd0.vx, sd0.vy);
+      if (ssp < 4 || !overWater(sd0.x, sd0.y)) continue;
+      var sa0 = spatialAudio(sd0);
+      var wgt = clamp((ssp - 4) / 14, 0, 1) * sa0.gain;
+      if (wgt > bestSp) { bestSp = wgt; bestDisc = sd0; bestA = sa0; }
+    }
+  }
+  if (bestSp > 0.01) {
+    if (!SFX.sprayLoop && SFX.noise) {
+      var c0 = SFX.ctx, src0 = c0.createBufferSource(); src0.buffer = SFX.noise; src0.loop = true;
+      var bp0 = c0.createBiquadFilter(); bp0.type = 'bandpass'; bp0.frequency.value = 1800; bp0.Q.value = 0.7;
+      var g0 = c0.createGain(); g0.gain.value = 0;
+      var pn0 = makePanner(c0);
+      src0.connect(bp0); bp0.connect(g0); g0.connect(pn0); pn0.connect(SFX.master);
+      src0.start();
+      SFX.sprayLoop = { src: src0, bp: bp0, g: g0, pan: pn0, gainValue: 0 };
+    }
+    if (SFX.sprayLoop) {
+      SFX.sprayLoop.gainValue = 0.09 * bestSp;
+      SFX.sprayLoop.bp.frequency.setTargetAtTime(1400 + 1400 * bestSp, t, 0.08);
+      SFX.sprayLoop.g.gain.setTargetAtTime(SFX.sprayLoop.gainValue, t, 0.08);
+      setPan(SFX.sprayLoop.pan, bestA.pan, t);
+    }
+  } else if (SFX.sprayLoop) {
+    SFX.sprayLoop.gainValue = 0;
+    SFX.sprayLoop.g.gain.setTargetAtTime(0, t, 0.08);
+  }
+
   var po = map && map.portals[0];
   if (po && po.open && !round.over && !SFX.muted) {
     portalSoundStart();
@@ -5081,8 +5435,8 @@ var TIERS = [
   { name: 'Yellow', speed: 1.12, acc: 1.12, grip: 0.9, col: '#ffd83a', rgb: '255,216,58', fill: 'rgba(110,90,20,0.6)', trail: '#fff0a0' },
   { name: 'Red turbo', speed: 1.25, acc: 1.25, grip: 0.6, col: '#ff3b30', rgb: '255,59,48', fill: 'rgba(120,25,20,0.65)', trail: '#ff9b8c' }
 ];
-var PICK_W = { sword: 4, daggers: 3.6, sickle: 3.4, flail: 3.2, axe: 0.5, zweihander: 0.6, lance: 0.45, maul: 0.6 };
-var RARE = { zweihander: 1, lance: 1, maul: 1 };
+var PICK_W = { sword: 4, daggers: 3.6, sickle: 3.4, flail: 3.2, axe: 0.5, battleaxe: 0.6, zweihander: 0.6, lance: 0.45, maul: 0.6 };
+var RARE = { battleaxe: 1, zweihander: 1, lance: 1, maul: 1 };
 function pickKey(skip, rareOnly) {
   var tot = 0, k, list = [];
   var ws = [];
@@ -5092,13 +5446,9 @@ function pickKey(skip, rareOnly) {
   return list[0] || 'sword';
 }
 function placeV51() {
-  var ds = map.discs, yellows = 0;
-  // v5.2: yellow rare, red very rare (per island)
-  for (var i0 = 0; i0 < ds.length; i0++) ds[i0].tier = 0;
-  var tr = rnd();
-  if (ds.length && tr < 0.04) ds[Math.floor(rnd() * ds.length)].tier = 2;
-  else if (ds.length && tr < 0.16) ds[Math.floor(rnd() * ds.length)].tier = 1;
-  for (var j = 0; j < ds.length; j++) { ds[j].col = TIERS[ds[j].tier].col; }
+  var ds = map.discs;
+  // v5.6: disc tiers are assigned deterministically in placeDiscs (2 blue + yellow + red)
+  for (var j = 0; j < ds.length; j++) { ds[j].col = TIERS[ds[j].tier || 0].col; }
   map.picks = [];
   map.weird = weirdKind();
   if (run.round < 3 && !map.weird) return; // v5.2: rounds 1-2 are axe-only, no weapon pickups
@@ -5108,7 +5458,7 @@ function placeV51() {
   var field = (wk === 'lances' || wk === 'weapon') && map.weirdZone;
   if (run.round < 3) n = 0;
   if (wk === 'weapon') {
-    var odd = ['flail', 'sickle', 'daggers', 'maul', 'zweihander', 'lance'];
+    var odd = ['flail', 'sickle', 'daggers', 'battleaxe', 'maul', 'zweihander', 'lance'];
     oddKey = odd[Math.floor(rnd() * odd.length)];
   }
   for (var t = 0; t < 500; t++) {
@@ -5167,7 +5517,11 @@ function checkPicks(f) {
   for (var i = 0; i < map.picks.length; i++) {
     var pk = map.picks[i], d = dist2(f, pk);
     if (pk.lock === f) { if (d > 2.6) pk.lock = null; continue; }
-    if (d > 1.4 || f.disc || f.pickCd > 0 || f.flyT > 0 || pk.key === f.wpn.key) continue;
+    if (d > 1.4 || f.pickCd > 0 || f.flyT > 0 || pk.key === f.wpn.key) continue;
+    if (f.disc) {
+      if ((f.nopeCd || 0) <= 0) { f.nopeCd = 0.7; if (!f.isAI || nearP(f, 20)) sndAt(f, 'nope'); }
+      continue;
+    }
     if (!f.armR && !(WEAPONS[pk.key].twin && f.armL)) continue;
     if (f.isAI && (f.ai.wGoal !== pk || f.testCtl)) continue;
     map.picks.splice(i, 1);
@@ -5222,7 +5576,7 @@ function addWound(def, amt) {
   if (def.tough > 0) amt *= 1 - 0.05 * def.tough;
   def.wounds += amt;
   var dmg = Math.floor(def.wounds + 1e-6);
-  if (dmg > 0) { def.wounds -= dmg; def.torso = Math.min(4, def.torso + dmg); if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); } }
+  if (dmg > 0) { def.wounds -= dmg; def.torso = Math.min(GOD && def === P ? 3 : 4, def.torso + dmg); if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); } }
   return dmg;
 }
 function countHit(att, def, part, type, power, dmg) {
@@ -5245,7 +5599,7 @@ function smashHit(att, def, power, nx, ny, wx, wy, bvx, bvy) {
   var kx = nx * 0.7 + bvx / vl * 0.3, ky = ny * 0.7 + bvy / vl * 0.3, kl = Math.hypot(kx, ky) || 1;
   var k = clamp((power - 3) / 11, 0, 1);
   att.hitCd = 0.45; def.flash = 0.18; def.hits += 0.5;
-  launch(def, kx / kl, ky / kl, 6 + (M.launch - 6) * k, power >= M.unseat);
+  launch(def, kx / kl, ky / kl, 10 + (M.launch - 10) * k, power >= M.unseat);
   def.wpn.recoil = 0.3;
   var dmg = addWound(def, power > 6 ? 0.5 + 0.25 * k : 0); // bruises, never severs
   if (dmg) splash(wx, wy, 4, false);
@@ -5255,34 +5609,34 @@ function smashHit(att, def, power, nx, ny, wx, wy, bvx, bvy) {
   countHit(att, def, 'torso', 'smash', power, dmg);
   w.w *= 0.25; w.recoil = 0.12;
 }
-function smashShield(att, def, imp, nx, ny, wx, wy, w0) {
-  var w = att.wpn, D = w.def, M = D.smash, pw = 14 * imp / D.full;
+function smashShield(att, def, imp, nx, ny, wx, wy, w0, square) {
+  var w = att.wpn, D = w.def, M = D.smash;
+  var pw = 14 * imp / D.full * (D.hands === 2 && !att.armL ? 0.55 : 1);
+  var sq = square === undefined ? 1 : square;
   var bx = def.x - att.x, by = def.y - att.y, bl = Math.hypot(bx, by) || 1; bx /= bl; by /= bl;
   w.blockCd = 0.5; w.peak = 0; att.hitCd = 0.3; stats.blocks++; noteHit(def, att);
-  var breakAt = M ? M.breakAt : 10;
-  if (pw >= breakAt || def.shieldCrack) {
+  // v5.6: only a full-power square maul hit breaks in 1 blow; flail/zwei/battleaxe crack then break on 2nd solid hit within ~2s
+  var oneShot = !!(M && pw >= M.breakAt && sq >= 0.70);
+  if (oneShot || (def.shieldCrack && (def.shieldCrackT || 0) > 0)) {
     var sh = shieldPos(def);
-    def.shieldBroken = true; def.shieldMode = false; stats.shieldsBroken++;
-    // two visible halves fall away from the fighter
+    def.shieldBroken = true; def.shieldCrack = false; def.shieldCrackT = 0; def.shieldMode = false; stats.shieldsBroken++;
     for (var i = 0; i < 2; i++) {
       var side = i ? 1 : -1;
       parts.push({ kind: 'shield', x: sh.x - Math.sin(sh.a) * side * 0.38, y: sh.y + Math.cos(sh.a) * side * 0.38,
         vx: Math.cos(sh.a) * 3.5 - Math.sin(sh.a) * side * 5.0 + def.vx,
-        vy: Math.cos(sh.a) * 3.5 + Math.cos(sh.a) * side * 5.0 + def.vy,
+        vy: Math.sin(sh.a) * 3.5 + Math.cos(sh.a) * side * 5.0 + def.vy,
         a: sh.a, w: side * 6, r: 0.4, skin: '#8a6a3a', half: side });
     }
     chipBurst(wx, wy, 16, '#8d7248', -bx, -by, 8); chipBurst(wx, wy, 6, '#a8a49a', -bx, -by, 7);
     sndAt(def, 'crumble', 'wall'); sndAt(def, 'smash', pw);
-    if (att === P || def === P) say(def === P ? 'YOUR SHIELD SHATTERED' : 'SHIELD SHATTERED', 1.5);
-    launch(def, bx, by, M ? 12 : 7, M ? true : false); w.w = w0 * 0.3;
+    launch(def, bx, by, M ? 13 : 7, M ? true : false); w.w = w0 * 0.3;
   } else {
-    def.shieldCrack = true;
+    def.shieldCrack = true; def.shieldCrackT = 2.2;
     def.shAsideT = 0.45; def.shieldMode = false; sndAt(def, 'clang'); sndAt(def, 'smash', pw);
     launch(def, bx, by, 7, M ? pw >= M.unseat : false); w.w = -w0 * 0.3;
   }
   w.recoil = 0.15;
 }
-
 // ---------- daggers ----------
 // many small wounds; a clean stab to an already wounded foe's throat can finish it
 function stabHit(att, def, power, part, p, type, nx, ny, wx, wy) {
@@ -5376,6 +5730,7 @@ function hookCheck(att, def) {
   var sh = hasShield(def) ? shieldPos(def) : null;
   var onShield = sh && shieldContact(sh, att.x + ax, att.y + ay, att.x + bx, att.y + by).d < sh.r + H.r * 0.7 &&
     (att.x - sh.cx) * Math.cos(sh.a) + (att.y - sh.cy) * Math.sin(sh.a) >= -0.15;
+  if (weaponBlocked(att.x, att.y, def.x, def.y)) return false;
   var bp = bodyParts(def), part = null;
   var order = ['armL', 'armR', 'torso'];
   for (var i = 0; i < 3; i++) { var p = bp[order[i]]; if (order[i] !== 'torso' && !def[order[i]]) continue; if (segClosest(p.x - att.x, p.y - att.y, ax, ay, bx, by).d < p.r + H.r * 0.6) { part = order[i]; break; } }
@@ -5424,7 +5779,7 @@ var HEROES = [
   { suit: '#00c2c7', sleeve: '#3fe0e4', trim: '#d0ffff', glow: '60,230,235' }   // cyan
 ];
 // v5.2 weapon unlocks: rounds 1-2 axes only; weird weapons phase in from round 3
-var WPN_UNLOCK = { axe: 1, sword: 3, daggers: 4, sickle: 4, flail: 5, zweihander: 6, maul: 6, lance: 7 };
+var WPN_UNLOCK = { axe: 1, sword: 3, daggers: 4, sickle: 4, flail: 5, battleaxe: 6, zweihander: 6, maul: 6, lance: 7 };
 function weaponAllowed(k, r) { return r >= (WPN_UNLOCK[k] || 1); }
 function unlockedPool(r) { var pool = [], k; for (k in WPN_UNLOCK) if (k !== 'axe' && r >= WPN_UNLOCK[k]) pool.push(k); return pool; }
 function enemyWeapon(i) {
@@ -5547,7 +5902,7 @@ function combatLoop(n, h) {
   for (i = 0; i < all.length; i++) { f = all[i]; if (!f.busy && alive(f) && !f.ai.chop) stepFighterArms(f, Math.min(h * n, 0.009)); else if (!f.busy) f.busy = true; }
   for (var s = 0; s < n; s++) {
     for (i = 0; i < all.length; i++) { f = all[i]; if (f.busy && alive(f)) stepFighterArms(f, h); }
-    for (i = 0; i < all.length; i++) if (all[i].busy) chopCheck(all[i]);
+    for (i = 0; i < all.length; i++) if (all[i].busy) { chopCheck(all[i]); checkHealSmash(all[i]); }
     for (i = 0; i < pairs.length; i += 2) { strike(pairs[i], pairs[i + 1]); strike(pairs[i + 1], pairs[i]); }
   }
   for (i = 0; i < all.length; i++) finishArms(all[i]);
@@ -5792,9 +6147,13 @@ function frame(now) {
   requestAnimationFrame(frame); // scheduled first so one bad frame can't stop the loop
   var dt = clamp((now - last) / 1000, 0, 0.033); last = now;
   if (!ready) return;
-  var n = 2, h = dt / n;
-  try { for (var i = 0; i < n; i++) update(h); sndWatch(dt); } catch (e) { reportError('update', e); }
-  try { atmoUpdate(dt); } catch (e) { reportError('atmosphere', e); }
+  if (paused && !round.over) {
+    try { pollGamepad(); } catch (e) { reportError('gamepad', e); }
+  } else {
+    var n = 2, h = dt / n;
+    try { for (var i = 0; i < n; i++) update(h); sndWatch(dt); } catch (e) { reportError('update', e); }
+    try { atmoUpdate(dt); } catch (e) { reportError('atmosphere', e); }
+  }
   if (ctx.isContextLost ? ctx.isContextLost() : ctxLost) return;
   if (terrDirty && now - lastRebuild > 1000) { terrDirty = false; lastRebuild = now; try { buildTerrain(); } catch (e) { reportError('terrain rebuild', e); } }
   try { draw(); } catch (e) { reportError('draw', e); try { resetCtx(); } catch (x) {} }
@@ -5813,6 +6172,15 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v56: {
+    god: function () { return GOD; },
+    paused: function () { return paused; },
+    togglePause: togglePause,
+    weaponBlocked: weaponBlocked,
+    spray: function () { return spray; },
+    overWater: overWater,
+    checkHealSmash: checkHealSmash
+  },
   v55: { pose: axeVisual, block: blockCheck, parts: function () { return parts; }, think: aiThink,
     input: function (k, down) { keys[k] = down; } },
   v54: {
