@@ -28,8 +28,8 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 |---|---|---|
 | One-handed axe | 1 + shield | Starter. Small crescent double blades. Fast, like the dueling sword. *(new design queued)* |
 | Two-handed battle axe | 2 | Today's big double-bladed axe with a slightly longer haft. Slow and destructive. Rare find. *(queued)* |
-| Dueling sword | 1 + shield | Fun all-rounder. Needs full arm extension on the thrust. |
-| Daggers | 2 (twin) | Speed demon (+15% walking speed). Full reach turns them into a blender. Gets behind people. |
+| Dueling sword | 1 + shield | A blend: swing or stab. About 10% shorter than today, trading reach to the zweihander for a real thrust with full arm extension. |
+| Daggers | 2 (twin) | Pure thrust: wait for a gap and punch through it. Speed demon (+15% walking speed). Full reach turns them into a blender. Gets behind people. |
 | Sickle | 1 + shield | Hooks around shields and yanks riders off discs. |
 | Flail | 1 + shield | Whirlwind. Wraps around shields and staggers on a hit. Cracks shields (two solid hits to break), never one-shots them. |
 | Maul | 2 | Devastating and slow. A clean hit knocks people back into water, pits or lava. A miss leaves you wide open. |
@@ -85,7 +85,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 1. Shield: a full-power maul hit busts it in one blow; flail, zweihander and big axe crack it and need two solid hits, glances never break it, and cracks heal; flail stagger; maul knockback.
 2. Two-handed weapons weaken after losing an arm.
 3. New one-handed axe; today's axe becomes the two-handed battle axe.
-4. Full thrust extension for the sword and daggers.
+4. Full thrust extension for the sword and daggers; dueling sword blade about 10% shorter.
 5. Walking speed changes from weapons and wounds; discs equalize.
 6. Disc rules: max 4 (2 blue + yellow + red), sliding after dismount, on-foot knock-offs, on-foot pickups, lava overheating, steering pointer.
 7. Portal pushes everything away.
