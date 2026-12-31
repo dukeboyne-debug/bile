@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.7.1</title>
+<title>Bile v5.8</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.7.1 -->
+<!-- Bile v5.8 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -25,6 +25,7 @@
   #mute { right:196px; padding:8px 10px; font-size:16px; }
   #pause { right:244px; padding:8px 10px; font-size:16px; }
   canvas { background:#123040; }
+  canvas.gamepad-mode { cursor:none; }
   #err { position:fixed; left:8px; right:8px; top:calc(110px + env(safe-area-inset-top, 0px)); z-index:9; display:none; font:11px/1.35 monospace; color:#ffd0c0; background:rgba(60,10,10,0.88); padding:5px 7px; border-radius:4px; white-space:pre-wrap; word-break:break-word; pointer-events:none; }
 </style>
 </head>
@@ -47,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.7.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.8 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1548,6 +1549,73 @@ function freeSpotNear(x, y, m) {
   }
   return null;
 }
+function portalZoneR() {
+  return Math.min(30, Math.max(10, Math.min(map.rx, map.ry) * 0.8));
+}
+function portalDepth(po, d) {
+  var R=portalZoneR(), inner=po.r+0.4;
+  return clamp((R-d)/(R-inner),0,1);
+}
+function portalSlow(u) {
+  return 1-0.25*Math.min(1,u/0.08)-0.45*Math.pow(u,2.2);
+}
+function portalGround(x,y) {
+  return walkable(x,y,2) && coastSD(x,y)>=4 && lakeAt(x,y,2)===0 &&
+    reachablePoint(map.reach,{x:x,y:y},1.05);
+}
+function portalClutter(x,y) {
+  var R=portalZoneR()+1, n=coastSD(x,y)<16 ? 2 : 0;
+  function check(o) {
+    var d=Math.hypot(x-o.x,y-o.y);
+    if(d<R) n+=1+(R-d)/R;
+  }
+  for(var i=0;i<map.heals.length;i++) if(!map.heals[i].used) check(map.heals[i]);
+  for(var j=0;j<map.discs.length;j++) {
+    var d=map.discs[j];
+    check({x:d.ax,y:d.ay});
+    if(Math.hypot(d.x-d.ax,d.y-d.ay)>1) check(d);
+  }
+  for(var k=0;k<(map.picks||[]).length;k++) {
+    var pk=map.picks[k];
+    if(Math.hypot(x-pk.x,y-pk.y)<8) n+=2;
+  }
+  return n;
+}
+function nextPortalSpot(po) {
+  var best=null, bs=Infinity, R=portalZoneR();
+  function consider(x,y) {
+    if(Math.hypot(x-po.x,y-po.y)<Math.max(16,R*0.8)) return;
+    var nearest=Infinity;
+    for(var i=0;i<all.length;i++) {
+      var f=all[i]; if(!f.alive) continue;
+      nearest=Math.min(nearest,Math.hypot(x-f.x,y-f.y));
+    }
+    if(nearest<12 || !portalGround(x,y)) return;
+    var sc=portalClutter(x,y)+Math.random()*0.8;
+    if(nearest<R+1) sc+=2+(R+1-nearest)/R;
+    if(sc<bs){bs=sc;best={x:x,y:y};}
+  }
+  for(var t=0;t<180;t++) consider((Math.random()*2-1)*map.bx,(Math.random()*2-1)*map.by);
+  if(!best) {
+    var G=map.reach;
+    for(var k=0;k<G.lab.length;k++) if(G.lab[k]===G.main) consider(gx(G,k),gy(G,k));
+  }
+  return best;
+}
+function clearPortalPaths(po) {
+  if(typeof all==='undefined') return;
+  for(var i=0;i<all.length;i++) {
+    var ai=all[i].ai; if(!ai) continue;
+    if(ai.pathGoal===po || ai.losGoal===po || ai.progGoal===po) {
+      ai.path=null;ai.pathGoal=null;ai.pathT=0;ai.losT=0;ai.losGoal=null;ai.onPath=false;
+      ai.progT=0;ai.progGoal=null;ai.bestG=undefined;
+      if(ai.chop) stopChop(ai,false);
+    }
+    ai.thinkT=0;
+  }
+}
+function portalLifetime() { return 60+Math.random()*60; }
+
 function placeV4() {
   map.heals = []; map.portals = []; msgs = [];
   var sp = map.spawns;
@@ -1582,7 +1650,20 @@ function placeV4() {
     for (var q4 = 0; q4 < sp.length; q4++) if (Math.hypot(px - sp[q4].x, py - sp[q4].y) < 10) clash = true;
     if (!clash) pc.push({ x: px, y: py });
   }
-  if (pc.length) best = pc[Math.floor(rnd() * pc.length)];
+  if (pc.length) {
+    var R0=portalZoneR(), low=Infinity, preferred=[];
+    for(var ci0=0;ci0<pc.length;ci0++) {
+      var pp=pc[ci0], pen=portalClutter(pp.x,pp.y);
+      if(lakeAt(pp.x,pp.y,2)>0) pen+=100;
+      for(var si0=0;si0<sp.length;si0++) {
+        var sdist=Math.hypot(pp.x-sp[si0].x,pp.y-sp[si0].y);
+        if(sdist<R0+1) pen+=2+(R0+1-sdist)/R0;
+      }
+      if(pen<low-0.0001){low=pen;preferred=[pp];}
+      else if(Math.abs(pen-low)<=0.0001) preferred.push(pp);
+    }
+    best=preferred[Math.floor(rnd()*preferred.length)];
+  }
   if (!best) {
     var G = map.reach;
     for (var gk = 0, seenG = 0; gk < G.lab.length; gk++) {
@@ -1626,6 +1707,8 @@ function healRespawnSpot(old) {
       if (Math.hypot(x - o.x, y - o.y) < 12) clash = true;
     }
     for (var q = 0; q < map.discs.length; q++) if (Math.hypot(x - map.discs[q].x, y - map.discs[q].y) < 4) clash = true;
+    var hpPortal=map.portals[0];
+    if(hpPortal && Math.hypot(x-hpPortal.x,y-hpPortal.y)<portalZoneR()+1) clash=true;
     if (clash) continue;
     var sc = dOld + rnd() * 4;
     if (sc > bs) { bs = sc; best = { x: x, y: y }; }
@@ -1723,8 +1806,36 @@ function beaconUpdate() {
 }
 function updateTimedPortal() {
   var po = map.portals[0];
-  if (!po || po.open || round.over || simTime < PORTAL_TIME) return;
-  po.open = true; po.openedAt = simTime;
+  if (!po || round.over) return;
+  if (po.open) {
+    if (po.closeAt === undefined) po.closeAt = po.openedAt + portalLifetime();
+    if (simTime >= po.closeAt) {
+      po.open=false; po.wandering=true; po.reopenAt=simTime+3;
+      clearPortalPaths(po);
+      sndFar(po,'portalClose');
+    }
+    return;
+  }
+  if (po.wandering) {
+    if (simTime < po.reopenAt) return;
+    var spot=nextPortalSpot(po);
+    if(!spot){po.reopenAt=simTime+1;return;}
+    po.x=spot.x;po.y=spot.y;po.seen=false;
+    po.open=true;po.wandering=false;po.openedAt=simTime;
+    po.closeAt=simTime+portalLifetime();
+    clearPortalPaths(po);
+    sndFar(po,'portalReopen');
+    return;
+  }
+  if (simTime < PORTAL_TIME) return;
+  // Avoid opening the initial portal directly beneath a fighter.
+  var near=false;
+  for(var i=0;i<all.length;i++) if(all[i].alive && Math.hypot(all[i].x-po.x,all[i].y-po.y)<6) near=true;
+  if(near) {
+    var safer=nextPortalSpot(po);
+    if(safer){po.x=safer.x;po.y=safer.y;po.seen=false;clearPortalPaths(po);}
+  }
+  po.open = true; po.openedAt = simTime; po.closeAt=simTime+portalLifetime();
   sndAt(po, 'portalOpen');
 }
 function checkPortalAndHeal(f) {
@@ -1838,7 +1949,10 @@ cv.addEventListener('pointerdown', function (e) {
 }, { passive: false });
 
 cv.addEventListener('pointermove', function (e) {
-  if (e.pointerType === 'mouse') { mouse.x = e.clientX; mouse.y = e.clientY; mouse.has = true; return; }
+  if (e.pointerType === 'mouse') {
+    if (gamepadMode) return;
+    mouse.x = e.clientX; mouse.y = e.clientY; mouse.has = true; return;
+  }
   for (var s in sticks) { var st = sticks[s]; if (st && st.id === e.pointerId) { st.x = e.clientX; st.y = e.clientY; } }
 }, { passive: false });
 
@@ -1998,6 +2112,16 @@ function stepDiscs(dt) {
 
 
 // ---------- gamepad (standard mapping: DualSense / DualShock 4 over Bluetooth) ----------
+var gamepadMode=false;
+function setGamepadMode(on) {
+  if(gamepadMode===on)return;
+  gamepadMode=on;
+  cv.classList.toggle('gamepad-mode',on);
+  if(on){mouse.has=false;rmb=false;}
+}
+document.addEventListener('pointerdown',function(e) {
+  if(e.pointerType==='mouse' && gamepadMode) setGamepadMode(false);
+},true);
 var gp = { connected: false, lx: 0, ly: 0, lm: 0, rx: 0, ry: 0, rm: 0, shield: false, prevShield: false, shieldDownAt: 0, prevDis: false, prevNew: false, prevReset: false, prevMute: false, index: -1 };
 var GP_DZ = 0.15;
 function gpStick(x, y) {
@@ -2011,7 +2135,11 @@ function pollGamepad() {
   try { pads = navigator.getGamepads ? navigator.getGamepads() : null; } catch (e) { pads = null; }
   var pad = null;
   if (pads) for (var i = 0; i < pads.length; i++) { var q = pads[i]; if (q && q.connected !== false && q.axes && q.axes.length >= 2) { pad = q; break; } }
-  if (!pad) { gp.connected = false; gp.lm = gp.rm = 0; gp.shield = false; gp.prevShield = false; return; }
+  if (!pad) {
+    gp.connected = false; gp.lm = gp.rm = 0; gp.shield = false; gp.prevShield = false;
+    gp.inputL=false;gp.inputR=false;gp.inputButtons=[];
+    return;
+  }
   gp.connected = true;
   var L = gpStick(pad.axes[0] || 0, pad.axes[1] || 0);
   var R = gpStick(pad.axes.length > 2 ? (pad.axes[2] || 0) : 0, pad.axes.length > 3 ? (pad.axes[3] || 0) : 0);
@@ -2035,6 +2163,17 @@ function pollGamepad() {
   var anyBtn = false;
   for (var bi = 0; bi < (pad.buttons ? pad.buttons.length : 0); bi++) if (btn(bi)) { anyBtn = true; break; }
   if (anyBtn && !SFX.unlocked && !IS_IOS) sfxUnlock();
+  var leftActive=Math.hypot(pad.axes[0]||0,pad.axes[1]||0)>GP_DZ;
+  var rightActive=pad.axes.length>2 && Math.hypot(pad.axes[2]||0,pad.axes[3]||0)>GP_DZ;
+  var newInput=(leftActive&&!gp.inputL)||(rightActive&&!gp.inputR);
+  gp.inputButtons=gp.inputButtons||[];
+  for(var gb=0;gb<(pad.buttons?pad.buttons.length:0);gb++) {
+    var pressed=btn(gb);
+    if(pressed&&!gp.inputButtons[gb])newInput=true;
+    gp.inputButtons[gb]=pressed;
+  }
+  gp.inputL=leftActive;gp.inputR=rightActive;
+  if(newInput)setGamepadMode(true);
   // v5.6: L3 no longer mutes; use the on-screen speaker button
   var rs = btn(8); // Share / Create
   if (rs && !gp.prevReset) resetRun();
@@ -2988,7 +3127,7 @@ function playerCommands() {
   var rv = stickVec(sticks.R);
   if (rv.m > 0) { aim = Math.atan2(rv.y, rv.x); mag = rv.m; }
   else if (gp.connected && gp.rm > 0) { aim = Math.atan2(gp.ry, gp.rx); mag = gp.rm; }
-  else if (!useTouch && mouse.has) {
+  else if (!gamepadMode && !useTouch && mouse.has) {
     var mw = s2w(mouse.x, mouse.y);
     var mdx = mw.x - P.x, mdy = mw.y - P.y, md = Math.hypot(mdx, mdy);
     if (md > 0.5) { aim = Math.atan2(mdy, mdx); mag = clamp((md - 1.2) / (weaponReach(P) - 1.2), 0.2, 1); }
@@ -3122,6 +3261,11 @@ function aiThink(f, o, dt) {
   var goal = o;
   if (escGoal) goal = escGoal;
   if (escGoal && escGoal.isPortal && f.disc && dist2(f, escGoal) < 9.5) requestDismount(f);
+  else if (escGoal && escGoal.isPortal && f.disc && dist2(f, escGoal) < portalZoneR()) {
+    // step off at the zone edge only onto safe ground
+    var ex8=f.x-Math.cos(f.face)*1.6, ey8=f.y-Math.sin(f.face)*1.6;
+    if(aiSafeSpot(f.x,f.y) && aiSafeSpot(ex8,ey8)) requestDismount(f);
+  }
   if (ai.discGoal && !escGoal) goal = ai.discGoal;
   else if (escGoal) { /* keep escape goal */ }
 else if (!fleeing && ai.wGoal) goal = ai.wGoal;
@@ -3272,6 +3416,66 @@ else if (!fleeing && ai.wGoal) goal = ai.wGoal;
 }
 
 
+function riderAvoidLava(f,mv,dt) {
+  if(!f.isAI || !f.disc || f.knockT>0 || f.falling || f.stunT>0) return mv;
+  var near=[];
+  var d=f.disc, sp=Math.hypot(d.vx,d.vy);
+  var horizon=.8+.025*sp;
+  var reach=2+(Math.max(sp,8)+5)*horizon;
+  for(var i=0;i<map.pits.length;i++) {
+    var pit=map.pits[i];
+    if(pit.lava && Math.hypot(pit.x-f.x,pit.y-f.y)<pit.r+reach+1) near.push(pit);
+  }
+  if(!near.length){f.lavaAvoid=null;f.lavaT=0;return mv;}
+  f.lavaT=(f.lavaT||0)-dt;
+  if(f.lavaT>0 && f.lavaDisc===d) return f.lavaAvoid||mv;
+  f.lavaT=.08;f.lavaDisc=d;
+  var tr=d.tier?TIERS[d.tier]:null;
+  var acc=15*(tr?tr.acc:1);
+  var friction=(regionAt(f.x,f.y)===RT.tundra?.5:.75)*(tr?tr.grip:1);
+  function lava(x,y) {
+    for(var j=0;j<near.length;j++) {
+      var p=near[j];
+      if(Math.hypot(x-p.x,y-p.y)>p.r+1.2) continue;
+      if(inPoly(x,y,p.pts)) return true;
+      for(var k=0;k<p.pts.length;k++) {
+        var a=p.pts[k],b=p.pts[(k+1)%p.pts.length];
+        if(distToSeg(x,y,a.x,a.y,b.x,b.y)<.65) return true;
+      }
+    }
+    return false;
+  }
+  var n=Math.ceil(horizon/.1),h=horizon/n;
+  function danger(c) {
+    var x=f.x,y=f.y,vx=d.vx,vy=d.vy;
+    var dec=Math.exp(-friction*(c.m>0?.35:1)*h);
+    for(var k=0;k<n;k++) {
+      vx=(vx+c.x*acc*h)*dec;vy=(vy+c.y*acc*h)*dec;
+      x+=vx*h;y+=vy*h;
+      if(lava(x,y))return n-k+1;
+    }
+    return 0;
+  }
+  var current=danger(mv);
+  if(!current){f.lavaAvoid=null;return mv;}
+  var base=sp>1?Math.atan2(d.vy,d.vx):(mv.m>0?Math.atan2(mv.y,mv.x):f.face);
+  var angles=[.45,.85,1.25,1.65,2.1,2.6,Math.PI];
+  var preferred=f.lavaSide||1, best=null,bestScore=Infinity;
+  for(var ai8=0;ai8<angles.length;ai8++) {
+    for(var sideI=0;sideI<2;sideI++) {
+      var side=sideI===0?preferred:-preferred;
+      var ang=base+angles[ai8]*side;
+      var c={x:Math.cos(ang),y:Math.sin(ang),m:1};
+      var risk=danger(c);
+      var target=angles[ai8]+.35*Math.hypot(c.x-mv.x,c.y-mv.y)+(side!==preferred?.15:0);
+      var score8=risk*100+target;
+      if(score8<bestScore){bestScore=score8;best=c;best.side=side;}
+    }
+  }
+  f.lavaAvoid=best;f.lavaSide=best.side;
+  return best;
+}
+
 // ---------- fighter integration ----------
 function stepFighter(f, dt) {
   if (!f.alive) return;
@@ -3287,6 +3491,7 @@ function stepFighter(f, dt) {
   if (f.disc) {
     // disc: much faster top speed, slower to accelerate, drifts in turns
     var d = f.disc;
+    if (f.isAI) mv = riderAvoidLava(f, mv, dt);
     var DACC = 15, DMAX = 6.2 * 2.75, DFR = 0.75;
     if (regionAt(f.x, f.y) === RT.tundra) DFR = 0.5;
     if (d.tier) { var TR = TIERS[d.tier]; DMAX *= TR.speed; DACC *= TR.acc; DFR *= TR.grip; }
@@ -3308,6 +3513,14 @@ function stepFighter(f, dt) {
     if (surf) { ACC *= 0.5; MAXV *= 0.5; }
     var icy = !surf && regionAt(f.x, f.y) === RT.tundra;
     if (icy) FR = 3.0; // tundra: a bit more slide
+    var zp=map.portals[0];
+    if(zp && zp.open && !(f.knockT>0) && !(f.flyT>0)) {
+      var zd=Math.hypot(f.x-zp.x,f.y-zp.y);
+      if(zd<portalZoneR()) {
+        var zs=portalSlow(portalDepth(zp,zd));
+        ACC*=zs;MAXV*=zs;
+      }
+    }
     f.vx += mv.x * ACC * dt; f.vy += mv.y * ACC * dt;
     var frRate = f.knockT > 0 ? 1.6 : FR * (mv.m > 0 ? 0.45 : 1);
     if (surf && !(f.flyT > 0)) frRate += 1.5;
@@ -3350,7 +3563,7 @@ function stepFighter(f, dt) {
   var po0 = map.portals[0];
   if (po0 && po0.open && !f.falling && f.alive) {
     var pdx = f.x - po0.x, pdy = f.y - po0.y, pd = Math.hypot(pdx, pdy);
-    if (pd < 10 && pd > 0.01) {
+    if (pd < portalZoneR() && pd > 0.01) {
       var pux = pdx / pd, puy = pdy / pd;
       if (f.disc) {
         if (pd < po0.r + 3.2) {
@@ -3362,9 +3575,10 @@ function stepFighter(f, dt) {
           sndAt(f, 'bash');
         }
       } else {
-        var pu = clamp(1 - (pd - po0.r) / 8, 0, 1);
-        // gentle at outer edge, strong struggle in the last couple body-lengths, still passable on foot
-        var pushSpd = (0.6 * pu + 3.8 * pu * pu * pu);
+        var pu = portalDepth(po0, pd);
+        // v5.8: resistance climbs steeply inward but always leaves a way through on foot
+        var pushSpd = 0.2 * Math.min(1, pu / 0.08) + 0.8 * pu * pu * pu;
+        if (inSurf(f.x, f.y) || lakeAt(f.x, f.y, 0) === 1) pushSpd *= 0.5;
         f.x += pux * pushSpd * dt; f.y += puy * pushSpd * dt;
         collideObstacles(f);
       }
@@ -3893,7 +4107,10 @@ function aiChopUpdate(f, goal, dt) {
     ai.chopAge = (ai.chopAge || 0) + dt;
     if (!real || enemyEngaged(f) || ai.chopAge > CHOP_ATTEMPT_MAX) { stopChop(ai, true); ai.progT = 0; ai.bestG = gd; return false; }
   }
-  if (!ai.chop && real && gd > 5 && !(ai.chopCool > 0) && ai.progT > 1.5 && !enemyEngaged(f)) {
+  var stuckAfter=1.5;
+  var stuckPortal=map.portals[0];
+  if(stuckPortal && stuckPortal.open && Math.hypot(f.x-stuckPortal.x,f.y-stuckPortal.y)<portalZoneR()) stuckAfter=3.5;
+  if (!ai.chop && real && gd > 5 && !(ai.chopCool > 0) && ai.progT > stuckAfter && !enemyEngaged(f)) {
     ai.chopScan = (ai.chopScan || 0) - dt;
     if (ai.chopScan <= 0) {
       ai.chopScan = 0.6;
@@ -4480,6 +4697,95 @@ function drawExhaust() {
 }
 var portalSprite = null, portalLeft = [], portalRight = [];
 for (var pli = 0; pli <= 24; pli++) { portalLeft.push([0, 0]); portalRight.push([0, 0]); }
+var portalZoneSprite=null;
+function drawPortalZone(po) {
+  if(!po.open) return;
+  var R=portalZoneR();
+  if(!inView(po.x,po.y,R)) return;
+  if(!portalZoneSprite) {
+    portalZoneSprite=document.createElement('canvas');
+    portalZoneSprite.width=portalZoneSprite.height=512;
+    var g=portalZoneSprite.getContext('2d'), C=256;
+    var gr=g.createRadialGradient(C,C,0,C,C,C);
+    gr.addColorStop(0,'rgba(65,12,110,.72)');
+    gr.addColorStop(.28,'rgba(110,30,175,.48)');
+    gr.addColorStop(.65,'rgba(120,65,195,.25)');
+    gr.addColorStop(.94,'rgba(90,175,210,.15)');
+    gr.addColorStop(.99,'rgba(190,150,255,.30)');
+    gr.addColorStop(1,'rgba(190,150,255,0)');
+    g.fillStyle=gr;g.fillRect(0,0,512,512);
+    g.save();g.beginPath();g.arc(C,C,C-3,0,Math.PI*2);g.clip();
+    for(var ring=0;ring<8;ring++) {
+      var base=.14+ring*.115;
+      g.beginPath();
+      for(var k=0;k<=96;k++) {
+        var a=k/96*Math.PI*2;
+        var rad=C*(base+.018*Math.sin(a*5+ring*1.7)+.012*Math.cos(a*9-ring));
+        var x=C+Math.cos(a)*rad,y=C+Math.sin(a)*rad;
+        if(k===0)g.moveTo(x,y);else g.lineTo(x,y);
+      }
+      g.closePath();
+      g.strokeStyle=ring%2?'rgba(100,225,255,'+(.34-.025*ring)+')':'rgba(225,155,255,'+(.43-.03*ring)+')';
+      g.lineWidth=2.2;
+      g.setLineDash([35+ring*4,12,8,16]);g.stroke();
+    }
+    g.setLineDash([]);
+    for(var j=0;j<18;j++) {
+      g.beginPath();
+      for(var q=0;q<=20;q++) {
+        var u=q/20, rr8=C*(.12+.86*u);
+        var aa=j/18*Math.PI*2+(1-u)*1.7+.08*Math.sin(u*12+j);
+        var xx=C+Math.cos(aa)*rr8, yy=C+Math.sin(aa)*rr8;
+        if(q===0)g.moveTo(xx,yy);else g.lineTo(xx,yy);
+      }
+      g.strokeStyle='rgba(210,180,255,.18)';g.lineWidth=1.5+j%3;g.stroke();
+    }
+    g.restore();
+  }
+  var t=simTime, op=clamp((t-po.openedAt)/.65,0,1);
+  ctx.save();ctx.translate(po.x,po.y);
+  ctx.beginPath();ctx.arc(0,0,R,0,Math.PI*2);ctx.clip();
+  ctx.save();
+  ctx.rotate(-t*.08);
+  ctx.scale(1+.018*Math.sin(t*1.3),1+.018*Math.cos(t*1.1));
+  ctx.globalAlpha=op;
+  ctx.drawImage(portalZoneSprite,-R,-R,R*2,R*2);
+  ctx.restore();
+  ctx.save();
+  ctx.rotate(t*.045+1.2);
+  ctx.globalAlpha=op*(.28+.08*Math.sin(t*1.7));
+  ctx.drawImage(portalZoneSprite,-R,-R,R*2,R*2);
+  ctx.restore();
+  ctx.restore();
+  ctx.save();
+  ctx.globalAlpha=op*.42;
+  ctx.strokeStyle='rgba(185,155,255,1)';ctx.lineWidth=1.4/cam.zoom;
+  ctx.beginPath();ctx.arc(po.x,po.y,R,0,Math.PI*2);ctx.stroke();
+  ctx.restore();
+}
+
+var portalVeil=null;
+function drawPortalVeil() {
+  var po=map.portals[0];
+  if(!po || !po.open || !P || !P.alive || P.falling) return;
+  var d=Math.hypot(P.x-po.x,P.y-po.y);
+  if(d>=portalZoneR()) return;
+  if(!portalVeil) {
+    portalVeil=document.createElement('canvas');portalVeil.width=portalVeil.height=128;
+    var g=portalVeil.getContext('2d'),gr=g.createRadialGradient(64,64,22,64,64,90);
+    gr.addColorStop(0,'rgba(80,20,140,0)');
+    gr.addColorStop(.65,'rgba(90,35,155,.3)');
+    gr.addColorStop(1,'rgba(25,80,120,.85)');
+    g.fillStyle=gr;g.fillRect(0,0,128,128);
+  }
+  var u=portalDepth(po,d);
+  ctx.save();
+  ctx.globalAlpha=(.22+.55*u*u)*clamp((simTime-po.openedAt)/.65,0,1);
+  var wob=Math.sin(simTime*1.8)*12;
+  ctx.drawImage(portalVeil,-20+wob,-20,W+40,H+40);
+  ctx.restore();
+}
+
 function drawPortal(po) {
   if (!po.open) return; // hidden and inactive until the round timer opens it
   var t = simTime, z = cam.zoom, R = po.r;
@@ -4636,7 +4942,10 @@ function drawWorld() {
   ctx.globalAlpha = 1;
   drawBlood();
   for (var wi5 = 0; wi5 < map.picks.length; wi5++) if (inView(map.picks[wi5].x, map.picks[wi5].y, 3)) drawPick(map.picks[wi5]);
-  for (var pi4 = 0; pi4 < map.portals.length; pi4++) if (inView(map.portals[pi4].x, map.portals[pi4].y, 8)) drawPortal(map.portals[pi4]);
+  for (var pi4 = 0; pi4 < map.portals.length; pi4++) {
+    drawPortalZone(map.portals[pi4]);
+    if (inView(map.portals[pi4].x, map.portals[pi4].y, 8)) drawPortal(map.portals[pi4]);
+  }
   for (var hi4 = 0; hi4 < map.heals.length; hi4++) if (inView(map.heals[hi4].x, map.heals[hi4].y, 3)) drawHeal(map.heals[hi4]);
   drawExhaust();
   drawSpray();
@@ -4843,6 +5152,7 @@ function draw() {
 
   drawWorld();
   drawAtmosphere(); // v5.3 parallax sky layer, above the fight but under arrows and HUD
+  drawPortalVeil();
   drawArrow();
   if (SHOW_RADAR) drawRadar(); // radar kept but hidden while SHOW_RADAR is false
   drawControls();
@@ -4979,7 +5289,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.7.1';
+    var vt = 'Bile v5.8';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -5268,6 +5578,18 @@ var SND = {
     tone({ f0: 200, f1: 3000, dur: 0.25, vol: 0.3, wave: 'sawtooth', lp: 4000 });
     nBurst({ f0: 3000, f1: 6000, dur: 0.3, vol: 0.3, type: 'highpass', delay: 0.1 });
   },
+  portalClose: function () {
+    if (!sfxReady()) return; sfxCount('portalClose');
+    tone({ f0: 145, f1: 38, dur: 1.35, vol: .55, wave: 'triangle', lp: 650, atk: .025 });
+    tone({ f0: 290, f1: 76, dur: 1.1, vol: .28, wave: 'sine', atk: .025 });
+    nBurst({ f0: 500, f1: 100, dur: 1.1, vol: .32, type: 'lowpass', atk: .04 });
+  },
+  portalReopen: function () {
+    if (!sfxReady()) return; sfxCount('portalReopen');
+    tone({ f0: 42, f1: 110, dur: 1.4, vol: .55, wave: 'triangle', lp: 650, atk: .08 });
+    tone({ f0: 84, f1: 220, dur: 1.2, vol: .28, wave: 'sine', atk: .08 });
+    nBurst({ f0: 110, f1: 550, dur: 1.2, vol: .32, type: 'lowpass', atk: .08 });
+  },
   healReturn: function () {
     if (!sfxReady()) return; sfxCount('healReturn');
     [660, 880, 1320].forEach(function (f, i) { tone({ f0: f, f1: f * 1.02, dur: 0.55, vol: 0.09, wave: 'sine', delay: i * 0.09 }); });
@@ -5362,7 +5684,7 @@ function portalSoundStart() {
   o1.connect(lp); o2.connect(lp); lp.connect(og); og.connect(pulse);
   pulse.connect(g); g.connect(pan); pan.connect(SFX.master);
   noise.start(); o1.start(); o2.start(); lfo.start();
-  portalLoop = { g: g, pan: pan, gainValue: 0, panValue: 0 };
+  portalLoop = { g: g, pan: pan, gainValue: 0, panValue: 0, o1:o1, o2:o2, og:og, mod:mod, lfo:lfo };
 }
 function setWave(o, wave) { if (o.type !== wave) o.type = wave; }
 function humUpdate() {
@@ -5479,7 +5801,14 @@ function humUpdate() {
   if (po && po.open && !round.over && !SFX.muted) {
     portalSoundStart();
     var pa = spatialAudio(po);
-    portalLoop.gainValue = 0.13 * portalAudibility(pa.dist);
+    var pzDistance=Math.hypot(P.x-po.x,P.y-po.y);
+    var inZone=P.alive && !P.falling && pzDistance<portalZoneR();
+    var zu=inZone?portalDepth(po,pzDistance):0;
+    portalLoop.gainValue = 0.13 * portalAudibility(pa.dist) + (inZone ? .025+.09*zu : 0);
+    portalLoop.o1.frequency.setTargetAtTime(inZone ? 65-23*zu : 73,t,.25);
+    portalLoop.o2.frequency.setTargetAtTime(inZone ? 98-31*zu : 110.5,t,.25);
+    portalLoop.og.gain.setTargetAtTime(inZone ? .75+.45*zu : .48,t,.2);
+    portalLoop.mod.gain.setTargetAtTime(inZone ? 12+22*zu : 5,t,.2);
     portalLoop.panValue = pa.pan;
     portalLoop.g.gain.setTargetAtTime(portalLoop.gainValue, t, 0.12);
     setPan(portalLoop.pan, pa.pan, t);
@@ -6360,6 +6689,11 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v58: {
+    zone: portalZoneR,
+    input: function () { return { gamepadMode:gamepadMode, mouse:{x:mouse.x,y:mouse.y,has:mouse.has} }; },
+    lava: riderAvoidLava
+  },
   v57: {
     respawn: updateHealRespawn,
     beacons: function () { return beaconLoops.map(function (L) { return { on: !!L.disc, tier: L.tier, gain: L.gainValue || 0 }; }); },

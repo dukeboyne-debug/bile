@@ -1,6 +1,6 @@
 # Bile — Design Doc
 
-*Living document. Last updated Dec 30, 2026 (live build: v5.7).*
+*Living document. Last updated Dec 30, 2026 (live build: v5.8).*
 *Play: https://dukeboyne-debug.github.io/bile/*
 
 ## What Bile is
@@ -55,7 +55,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Jump off or get knocked off and the disc keeps sliding on its momentum until friction stops it *(built in v5.6)*.
 - A solid hit from someone on foot can knock a rider off. The sickle is best at it *(built in v5.6)*.
 - Weapons and heal kits can only be picked up on foot. Riding over one plays a subtle dull "nope" sound *(built in v5.6)*.
-- Lava kills a disc rider instantly; the disc keeps flying on its course, riderless *(built in v5.6)*.
+- Lava kills a disc rider instantly; the disc keeps flying on its course, riderless *(built in v5.6)*. AI riders look ahead according to their speed and steer away from lava, though momentum can still carry one in *(built in v5.8)*.
 - A small pointer on the rim shows where the rider is steering, replacing the old ID pips *(built in v5.6)*.
 - Over water at speed, a disc kicks up a white rooster-tail spray behind it that grows with speed, plus a hiss *(built in v5.6)*. Riders also skim over inland ponds and throw the same spray.
 - Disc altars *(built in v5.7)*: each disc spawns on a small stone dais with a faint glowing ring. Once the disc is taken, the altar stays empty.
@@ -64,7 +64,9 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Portal
 - One per map. It pushes everything away instead of pulling things in, with outward-flowing visuals *(built in v5.6)*.
-- On foot, the push grows as you get close, so the last couple of body-lengths are a struggle, though still reachable (including for escaping AI) *(built in v5.6)*.
+- On foot, the portal's slow zone is 30 units in radius, three times its previous size (capped on very small maps). Walking slows and the outward push grows steeply toward the center; a determined straight push from the edge takes about 10 s. It remains reachable on foot, including for escaping AI, and fighting is still allowed *(built in v5.8)*.
+- The zone has haze and warping visuals starting at its edge, along with a lower sound, all growing stronger toward the center. Nothing labels or hints that it is the exit *(built in v5.8)*.
+- After being open for a random 60–120 s, the portal closes for 3 s and reopens on reachable dry ground elsewhere, away from fighters, with a deep map-wide directional sound at closing and reopening *(built in v5.8)*.
 - A disc that hits it is bounced away hard and the rider is thrown. You escape on foot *(built in v5.6)*.
 
 ## Wounds
@@ -82,6 +84,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Inland water *(built in v5.7)*: ponds and lakes are a regular feature of normal islands, not only the strange inland-seas islands. Most are wadeable shallows, like the shoreline: slow walking, fighting allowed, no drowning. Some have a deep middle, and only deep water drowns. Shallows are light, clear water and deep is dark blue. AI pathing treats shallows as slow ground, not walls.
 
 ## Controls
+- Gamepad input switches to gamepad mode, which ignores mouse movement and hides the cursor over the canvas. A mouse click switches back to mouse mode. Keyboard, touch and the on-screen pause button continue to work *(built in v5.8)*.
 - Twin sticks: left stick moves, right stick works the weapon. Hold shield; tap shield to bash.
 - PS4/PS5 controller: L1 or L2 for shield. Options pauses *(built in v5.6)*. L3 no longer mutes; use the on-screen speaker button *(built in v5.6)*.
 - Small on-screen pause button beside the speaker button *(built in v5.6)*.
@@ -89,9 +92,6 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Queued for the next build (not built yet)
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
-- **Portal zone, Mount Everest (Duke, Dec 30 9:31 PM, replaces the earlier double-size note):** slow zone 3x its current radius (200% bigger), and the slow effect 3x stronger (200% more), climbing steeply toward the center so the last stretch is a brutal grind. It must stay reachable on foot, just very hard. A chaser should catch a fleeing fighter, and you can still fight in the zone. Strong atmosphere starting right at the zone edge (haze, warp, reality-bending visuals, plus a sound change) so you know you've entered it. Target: a determined straight push from the zone edge to the center takes about 10 s on foot, so nobody gets in by accident. No label or hint that it's the exit; players discover it's the escape only when they reach the middle. The portal sometimes closes (random, about 60–120 s) and reopens elsewhere, with a deep map-wide directional sound each time, like the heal-kit respawn. Closing mid-grind wipes that climb. It never reopens on top of a fighter.
-- **AI riders avoid lava (bug, Duke Dec 30):** riders skip the AI hazard check, so they fly straight into lava. Add a short look-ahead swerve; momentum can still carry one in occasionally.
-*(Empty — all v5.7 items built.)*
 
 v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
 
