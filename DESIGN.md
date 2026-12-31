@@ -4,7 +4,7 @@
 *Play: https://dukeboyne-debug.github.io/bile/*
 
 ## What Bile is
-A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The Bilestoad* (1982–83, Apple II) that captures its spirit without copying it: our own names, art, lore, discs and portals.
+A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The Bilestoad* (1982–83, Apple II) that captures its spirit without copying it: our own names, art, lore, discs and portals. It also tips its hat to *Warrior* (1979, Vectorbeam, by Tim Skelly), the top-down vector sword duel where knights knock each other into pits, and *Die by the Sword* (1998, Treyarch), whose physics-driven sword arm carried the Bilestoad idea forward.
 
 **End goal:** VR, where your hands hold the weapon and shield. **Step one:** a 2D game that runs in the browser, on phone, iPad and controller.
 
