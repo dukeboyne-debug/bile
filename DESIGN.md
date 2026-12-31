@@ -91,6 +91,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
+- **Disc facing (Duke, Dec 30 9:45 PM):** the steering pointer becomes part of the disc, the same color as its outer rim. The disc has its own facing angle that rotates smoothly and quickly toward the steering direction (no snapping), separate from its momentum-driven slide, so it reads like a giant flying skateboard turning and sliding. Later, disc designs/graphics will rotate with this facing.
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
 
 v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
