@@ -67,7 +67,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 ## Wounds
 - No bleed-out timer, because running away bloody is fun.
 - No slowdown when badly wounded (adrenaline), so a near-dead fighter who reaches a heal kit can turn and win. Badly wounded fighters leave a heavier blood trail.
-- 2–3 heal kits per map.
+- 2–3 heal kits per map. Kits can be smashed as a denial move: about 3 solid hits, with visible cracking and a breaking sound. The AI rarely does it.
 
 ## Terrain
 - Procedural islands with beach, forest, rocks, pits, lava, caverns and castle courtyards. Trees and walls can be chopped.
@@ -93,6 +93,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 9. Pause button, god mode test link, no mute on the left stick.
 10. Disc rooster tail: a spray of white water behind discs over water that grows with speed, plus a hiss.
 11. Procedural rocks and trees: rocks get random irregular outlines with shading; trees get canopies of overlapping leafy blobs in mixed greens (the red dot goes), and sometimes grow in dense groves that act as natural, choppable walls.
+12. Breakable heal kits (about 3 hits, visible damage, a sound; AI rarely smashes them).
 
 ## Later ideas
 - **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Man-made stone breaks and natural rock doesn't, and they look different.
