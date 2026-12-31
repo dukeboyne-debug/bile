@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v6.0</title>
+<title>Bile v6.0.1</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v6.0 -->
+<!-- Bile v6.0.1 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -48,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v6.0 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v6.0.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -6126,7 +6126,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v6.0';
+    var vt = 'Bile v6.0.1';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -6922,15 +6922,16 @@ function drawNewShape(key, D, steel, lw, hot) {
     seg(D.butt, 0, 1.15, 0, '#6b4a2b', 0.16);
     ctx.strokeStyle = '#2a2a28'; ctx.lineWidth = lw; ctx.fillStyle = steel;
     ctx.beginPath();
-    ctx.moveTo(1.15, -0.07);
-    ctx.lineTo(1.15, 0.42);
-    ctx.quadraticCurveTo(0.86, 1.02, 0.02, 1.52);
-    ctx.quadraticCurveTo(0.62, 0.86, 0.76, 0.40);
-    ctx.lineTo(0.76, -0.07);
+    // v6.0.1: mirrored so the point faces inward
+    ctx.moveTo(1.15, 0.07);
+    ctx.lineTo(1.15, -0.42);
+    ctx.quadraticCurveTo(0.86, -1.02, 0.02, -1.52);
+    ctx.quadraticCurveTo(0.62, -0.86, 0.76, -0.40);
+    ctx.lineTo(0.76, 0.07);
     ctx.closePath(); ctx.fill(); ctx.stroke();
     // sharpened inner edge
     ctx.strokeStyle = hot ? '#fff2c0' : '#f4f4ee'; ctx.lineWidth = 0.05;
-    ctx.beginPath(); ctx.moveTo(0.10, 1.44); ctx.quadraticCurveTo(0.66, 0.84, 0.80, 0.42); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0.10, -1.44); ctx.quadraticCurveTo(0.66, -0.84, 0.80, -0.42); ctx.stroke();
     // dark collar at the joint
     ctx.fillStyle = '#2b2622'; ctx.strokeStyle = '#15120f'; ctx.lineWidth = lw;
     ctx.fillRect(1.0, -0.13, 0.46, 0.26); ctx.strokeRect(1.0, -0.13, 0.46, 0.26);
