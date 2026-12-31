@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.9.1</title>
+<title>Bile v5.9.2</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.9.1 -->
+<!-- Bile v5.9.2 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -48,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.9.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.9.2 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1563,9 +1563,11 @@ function drawTerrain(T) {
     ctx.drawImage(q.c, x0 - q.x + TERR_PAD, y0 - q.y + TERR_PAD, x1 - x0, y1 - y0, T.x0 + x0 / ppu, T.y0 + y0 / ppu, (x1 - x0) / ppu, (y1 - y0) / ppu);
   }
 }
-function makeTerrainDecor() {
-  var R=decorRandom(0x519f),grid=[],flowers=[];
-  if(map.homage) {
+// v5.9.2: opening rounds use straight, unevenly spaced lines.
+// The wild grid is retained for later homage zones.
+function makeHomageGrid(R,wild) {
+  var grid=[];
+  if(wild) {
     // Deliberately irregular: unequal spacing, abrupt kinks, and occasional shifted sections.
     for(var axis=0;axis<2;axis++) {
       var lo=axis?-map.by:-map.bx,hi=axis?map.by:map.bx;
@@ -1582,7 +1584,15 @@ function makeTerrainDecor() {
         }
       }
     }
+    return grid;
   }
+  for(var x=-map.bx;x<map.bx;x+=2.2+R()*4.2)grid.push([x,-map.by-2,x,map.by+2]);
+  for(var y=-map.by;y<map.by;y+=2.2+R()*4.2)grid.push([-map.bx-2,y,map.bx+2,y]);
+  return grid;
+}
+function makeTerrainDecor() {
+  var R=decorRandom(0x519f),grid=[],flowers=[];
+  if(map.homage)grid=makeHomageGrid(R,false);
   var palette=map.homage?['#ffffff','#ffed45','#f45cff','#fff3b0']:['#fff4d6','#ffe45c','#f2a6d8','#e9dcff'];
   var count=Math.min(1800,Math.floor(map.area/(map.homage?18:30)));
   for(var i=0;i<count;i++) {
@@ -5711,7 +5721,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.9.1';
+    var vt = 'Bile v5.9.2';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -7091,12 +7101,12 @@ var last = performance.now(), ready = false, lastRebuild = -1e9;
 function resetCtx() {
   if (ctx.reset) ctx.reset(); else { var cw = cv.width; cv.width = cw; }
 }
-// ---------- v5.9: original chiptune arrangements for the opening rounds ----------
+// ---------- original arrangements for the opening rounds ----------
 // Each melody entry is [MIDI note, duration in sixteenths]; 0 is a rest.
 var MUSIC_SONGS={
   furElise:{
     root:57,mode:'minor',
-    unit:.145,
+    unit:.145*3,
     melody:[
       [76,1],[75,1],[76,1],[75,1],[76,1],[71,1],[74,1],[72,1],[69,2],[0,1],
       [60,1],[64,1],[69,1],[71,2],[0,1],
@@ -7161,14 +7171,16 @@ function musicHold() {
 }
 function musicNote(midi,at,dur,wave,vol) {
   if(!midi)return;
-  midi=musicPitch(midi,MUSIC.song,MUSIC.params);
+  midi=musicPitch(midi-12,MUSIC.song,MUSIC.params);
   var c=SFX.ctx,o=c.createOscillator(),g=c.createGain();
   o.type=wave;o.frequency.setValueAtTime(440*Math.pow(2,(midi-69)/12),at);
-  g.gain.setValueAtTime(.0001,at);
-  g.gain.linearRampToValueAtTime(vol,at+.008);
-  g.gain.exponentialRampToValueAtTime(.0001,at+Math.max(.03,dur));
+  var d=Math.max(.03,dur),attack=Math.min(.12,d*.35),release=Math.min(.45,Math.max(.12,d*.5));
+  g.gain.setValueAtTime(0,at);
+  g.gain.linearRampToValueAtTime(vol,at+attack);
+  g.gain.linearRampToValueAtTime(vol*.6,at+d);
+  g.gain.linearRampToValueAtTime(0,at+d+release);
   o.connect(g);g.connect(MUSIC.bus);
-  o.start(at);o.stop(at+dur+.02);
+  o.start(at);o.stop(at+d+release+.02);
   MUSIC.nodes.push(o);
   o.onended=function(){
     var i=MUSIC.nodes.indexOf(o);if(i>=0)MUSIC.nodes.splice(i,1);
@@ -7193,7 +7205,7 @@ function musicUpdate() {
   var c=SFX.ctx,now=c.currentTime;
   if(!MUSIC.bus) {
     MUSIC.bus=c.createGain();MUSIC.bus.gain.value=0;
-    var lp=c.createBiquadFilter();lp.type='lowpass';lp.frequency.value=2600;
+    var lp=c.createBiquadFilter();lp.type='lowpass';lp.frequency.value=1100;
     MUSIC.bus.connect(lp);lp.connect(SFX.master);
   }
   var nearest=Infinity;
@@ -7208,10 +7220,10 @@ function musicUpdate() {
   var unit=song.unit/MUSIC.params.tempo;
   while(MUSIC.next<now+.12) {
     var entry=song.melody[MUSIC.mi];
-    if(MUSIC.within===0)musicNote(entry[0],MUSIC.next,unit*entry[1]*.88,'square',.035);
+    if(MUSIC.within===0)musicNote(entry[0],MUSIC.next,unit*entry[1]*.88,'sine',.025);
     if(MUSIC.tick%2===0) {
       var bi=Math.floor(MUSIC.tick/2);
-      musicNote(song.bass[bi%song.bass.length],MUSIC.next,unit*1.7,'triangle',.095);
+      musicNote(song.bass[bi%song.bass.length],MUSIC.next,unit*1.7,'sine',.018);
     }
     MUSIC.within++;MUSIC.tick++;
     if(MUSIC.within>=entry[1]) {
