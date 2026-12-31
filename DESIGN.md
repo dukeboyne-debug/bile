@@ -83,7 +83,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Queued for the next build (not built yet)
 - **Heal kit respawn:** a used or smashed kit respawns about 60 s later in a different spot, with a map-wide directional sound cue, so there's always a way to fight your way back.
-- **Inland water:** ponds and lakes are a regular feature of normal islands (not only the strange inland-seas islands), so riders throw spray crossing them while people on foot wade slowly or go around.
+- **Inland water:** ponds and lakes are a regular feature of normal islands (not only the strange inland-seas islands). Most ponds are wadeable shallows, like the shoreline: you can walk and fight in them, but slowly, and you don't drown. Some have a deep middle, and only deep water drowns you. Shallows are light, clear water and deep is dark blue, so the difference is visible. Riders skim over and throw spray.
 - **Idle sound beacons:** unridden discs hum quietly in their own voice (blue a soft drone, yellow a faint electric whine, red a low growl); heal kits give off a very quiet, occasional shimmer or chime. All positional with short range, so you find them by ear when nearby.
 - **Disc altars:** discs spawn resting on a small stone dais with a faint glowing ring, planted by the system. Once the disc is taken the altar stays empty, a cue that someone has it.
 - **Mechanics ladder:** introduce one mechanic at a time. Rounds 1–3 have no discs. Round 4 brings a single blue disc, a mystery with no explanation. Round 6 brings 2 blue discs for jousting, round 8 adds a yellow, and round 10 adds a red (max 4). Weapon unlocks stay as they are. Heal kits, portal and hazards should ramp gradually too.
@@ -91,7 +91,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Later ideas
 - **Vector arena (Warrior throwback):** a rare arena where the simulation glitches into a 1979 vector style: black floor, glowing line art, two pits, same physics underneath. Homage to the style only, not Warrior's exact art or layout.
-- **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Man-made stone breaks and natural rock doesn't, and they look different.
+- **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Arenas and courtyards can have shallow fountains you can fight in at a slow wade. Man-made stone breaks and natural rock doesn't, and they look different.
 - Tundra ice and frozen sea.
 - Archipelago maps you can only cross by disc.
 - Early-round homage look: flowers, an irregular grid, older colors.
