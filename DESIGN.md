@@ -89,7 +89,8 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Queued for the next build (not built yet)
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
-- **Portal zone, harsher:** double the slow-zone radius and make the repulsion climb steeply toward the center, so reaching it is hard and a chaser can catch a fleeing fighter (fleeing to the exit should be a losing move, like Hunt: Showdown). You can still fight in the zone. Add a subtle visual warp so it reads as reality bending.
+- **Portal zone, Mount Everest (Duke, Dec 30 9:31 PM, replaces the earlier double-size note):** slow zone 3x its current radius (200% bigger), and the slow effect 3x stronger (200% more), climbing steeply toward the center so the last stretch is a brutal grind. It must stay reachable on foot, just very hard. A chaser should catch a fleeing fighter, and you can still fight in the zone. Strong atmosphere starting right at the zone edge (haze, warp, reality-bending visuals, plus a sound change) so you know you've entered it.
+- **AI riders avoid lava (bug, Duke Dec 30):** riders skip the AI hazard check, so they fly straight into lava. Add a short look-ahead swerve; momentum can still carry one in occasionally.
 *(Empty — all v5.7 items built.)*
 
 v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
