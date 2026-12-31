@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.6</title>
+<title>Bile v5.7</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.6 -->
+<!-- Bile v5.7 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -47,7 +47,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.6 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.7 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -1215,6 +1215,28 @@ map.diff = islandDiff(run.round);
         addPit(wpx, wpy, rr(1.2, 2.6), false, sp);
       }
     }
+    if (map.weird !== 'seas') {
+      // v5.7: ponds and lakes are a regular feature. Most are wadeable shallows; some have a deep middle.
+      var wantP = 1 + (rnd() < 0.6 ? 1 : 0) + (rnd() < 0.3 ? 1 : 0);
+      for (var wp2 = 0; wp2 < 500 && map.lakes.length < wantP; wp2++) {
+        var pr = rr(3.4, 6.4);
+        var px2 = rr(-map.bx, map.bx), py2 = rr(-map.by, map.by);
+        if (coastSD(px2, py2) < pr + 5) continue;
+        if (!clearOfSpawns(px2, py2, pr, sp, 8)) continue;
+        var rg2 = regionAt(px2, py2);
+        if (rg2 === RT.cavern || rg2 === RT.castle || rg2 === RT.beach) continue;
+        var clashP = false;
+        for (var qp = 0; qp < map.lakes.length; qp++) if (Math.hypot(px2 - map.lakes[qp].x, py2 - map.lakes[qp].y) < pr + map.lakes[qp].r + 8) clashP = true;
+        if (clashP) continue;
+        var deepR = rnd() < 0.38 ? pr * rr(0.32, 0.48) : 0;
+        map.lakes.push({ x: px2, y: py2, r: pr, deep: deepR, ex: rr(1, 1.3), rot: rnd() * Math.PI });
+      }
+      if (map.lakes.length) {
+        map.obs = map.obs.filter(function (o) { return !inLake(o.x, o.y, obsRadius(o) + 0.4); });
+        map.pits = map.pits.filter(function (pt) { return !inLake(pt.x, pt.y, pt.r + 0.4); });
+        buildObsHash();
+      }
+    }
     if (map.weird === 'seas') {
       // v5.2 weird seas: one large inland sea in one region; outer band is shallow (wade, slow), inner part is deep (drowns)
       var wantL = 1, zz = map.weirdZone;
@@ -1298,9 +1320,11 @@ function addPit(x, y, rad, lava, sp) {
 // ---------- hidden discs ----------
 function placeDiscs() {
   map.discs = [];
-  // v5.6: always 2 blue discs, +1 yellow at round 5+, +1 red at round 10+, never more than 4
-  var tiers = [0, 0];
-  if (run.round >= 5) tiers.push(1);
+  // v5.7 mechanics ladder: none in rounds 1-3, 1 blue at 4, 2 blue at 6, +yellow at 8, +red at 10, max 4
+  var tiers = [];
+  if (run.round >= 4) tiers.push(0);
+  if (run.round >= 6) tiers.push(0);
+  if (run.round >= 8) tiers.push(1);
   if (run.round >= 10) tiers.push(2);
   var n = tiers.length;
   var cands = [];
@@ -1327,7 +1351,7 @@ function placeDiscs() {
       if (ok && !reachablePoint(map.reach, c, 1.05)) ok = false;
       if (ok) {
         var tr = tiers[map.discs.length];
-        map.discs.push({ x: c.x, y: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, tier: tr, col: TIERS[tr].col, portal: null });
+        map.discs.push({ x: c.x, y: c.y, ax: c.x, ay: c.y, vx: 0, vy: 0, rider: null, r: 1.25, id: map.discs.length, tier: tr, col: TIERS[tr].col, portal: null });
       }
     }
   }
@@ -1442,10 +1466,13 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
     var lk2 = map.lakes[li2];
     if (offTile(lk2.x, lk2.y, lk2.r * 1.5 + 1)) continue;
     t.save(); t.translate(lk2.x, lk2.y); t.rotate(lk2.rot); t.scale(lk2.ex, 1);
-    t.beginPath(); t.arc(0, 0, lk2.r, 0, Math.PI * 2); t.fillStyle = '#5a96a4'; t.fill();
-    t.beginPath(); t.arc(0, 0, lk2.r - 1.2, 0, Math.PI * 2); t.fillStyle = '#3f7a8c'; t.fill();
-    t.beginPath(); t.arc(0, 0, lk2.deep, 0, Math.PI * 2); t.fillStyle = '#1b4558'; t.fill();
-    t.beginPath(); t.arc(0, 0, lk2.deep * 0.7, 0, Math.PI * 2); t.fillStyle = '#123040'; t.fill();
+    // v5.7: shallows are light clear water; deep centres are dark blue
+    t.beginPath(); t.arc(0, 0, lk2.r, 0, Math.PI * 2); t.fillStyle = '#8fd4dc'; t.fill();
+    t.beginPath(); t.arc(0, 0, Math.max(0.2, lk2.r - 0.7), 0, Math.PI * 2); t.fillStyle = '#a6e2e6'; t.fill();
+    if (lk2.deep > 0.4) {
+      t.beginPath(); t.arc(0, 0, lk2.deep, 0, Math.PI * 2); t.fillStyle = '#1a4a6e'; t.fill();
+      t.beginPath(); t.arc(0, 0, lk2.deep * 0.68, 0, Math.PI * 2); t.fillStyle = '#0d2c4a'; t.fill();
+    }
     t.restore();
   }
   // pits and lava
@@ -1570,6 +1597,130 @@ function placeV4() {
   map.portals.push({ x: best.x, y: best.y, isPortal: true, col: '#b45cff', open: false, seen: false, r: 1.9, openedAt: 0 });
 }
 var PORTAL_TIME = 60;
+var HEAL_RESPAWN = 60;
+function updateHealRespawn() {
+  if (round.over || !map.heals) return;
+  for (var i = 0; i < map.heals.length; i++) {
+    var h = map.heals[i];
+    if (!h.used || h.goneAt === undefined) continue;
+    if (simTime - h.goneAt < HEAL_RESPAWN) continue;
+    var spot = healRespawnSpot(h);
+    if (!spot) { h.goneAt = simTime - HEAL_RESPAWN + 4; continue; }
+    h.x = spot.x; h.y = spot.y;
+    h.used = false; h.broken = false; h.hp = h.maxHp || 3; h.hitCd = 0; h.goneAt = undefined;
+    rings.push({ x: h.x, y: h.y, t: 0, kind: 'heal' });
+    sndFar(h, 'healReturn');
+  }
+}
+function healRespawnSpot(old) {
+  var best = null, bs = -1e9;
+  for (var t = 0; t < 80; t++) {
+    var x = rr(-map.bx, map.bx), y = rr(-map.by, map.by);
+    if (!walkable(x, y, 1.2) || lakeAt(x, y, 0) > 0 || !reachablePoint(map.reach, { x: x, y: y }, 1.05)) continue;
+    var dOld = Math.hypot(x - old.x, y - old.y);
+    if (dOld < 10) continue;
+    var clash = false;
+    for (var j = 0; j < map.heals.length; j++) {
+      var o = map.heals[j];
+      if (o === old || o.used) continue;
+      if (Math.hypot(x - o.x, y - o.y) < 12) clash = true;
+    }
+    for (var q = 0; q < map.discs.length; q++) if (Math.hypot(x - map.discs[q].x, y - map.discs[q].y) < 4) clash = true;
+    if (clash) continue;
+    var sc = dOld + rnd() * 4;
+    if (sc > bs) { bs = sc; best = { x: x, y: y }; }
+  }
+  return best;
+}
+function sndFar(src, name) {
+  if (!sfxReady()) return;
+  var sp = spatialAudio(src);
+  var g = portalAudibility(sp.dist);
+  if (SFX.voices >= SFX.maxVoices + 3) return;
+  var c = SFX.ctx, now = c.currentTime, bus = null;
+  for (var i = 0; i < sfxBuses.length; i++) if (sfxBuses[i].until <= now) { bus = sfxBuses[i]; break; }
+  if (!bus && sfxBuses.length < 16) {
+    var gg = c.createGain(), pan = makePanner(c);
+    gg.connect(pan); pan.connect(SFX.master);
+    bus = { g: gg, pan: pan, until: 0 };
+    sfxBuses.push(bus);
+  }
+  if (!bus) return;
+  bus.g.gain.setValueAtTime(g, now);
+  setPan(bus.pan, sp.pan);
+  bus.until = now + 0.05;
+  var prev = sfxBus; sfxBus = bus;
+  try { SND[name](); } finally { sfxBus = prev; }
+}
+var beaconLoops = [];
+function updateBeacons() {
+  // shimmer is occasional and only when a kit is nearby; loops handle disc hums
+  if (round.over || !sfxReady()) return;
+  for (var i = 0; i < map.heals.length; i++) {
+    var h = map.heals[i];
+    if (h.used) continue;
+    if (h.shimmerAt === undefined) h.shimmerAt = simTime + 2 + (i % 3);
+    if (simTime < h.shimmerAt) continue;
+    h.shimmerAt = simTime + 3.4 + Math.random() * 2.6;
+    var d = Math.hypot(h.x - P.x, h.y - P.y);
+    if (d > 16) continue;
+    if (SFX.voices > 8) continue;
+    sndAt(h, 'shimmer');
+  }
+}
+function beaconUpdate() {
+  if (!SFX.ctx || typeof P === 'undefined' || !P || !map || !map.discs) return;
+  var t = SFX.ctx.currentTime;
+  var want = [];
+  if (!round.over && !SFX.muted) {
+    for (var i = 0; i < map.discs.length; i++) {
+      var d = map.discs[i];
+      if (d.rider) continue;
+      var dist = Math.hypot(d.x - P.x, d.y - P.y);
+      if (dist < 18) want.push(d);
+    }
+  }
+  for (var v = 0; v < beaconLoops.length; v++) {
+    var old = beaconLoops[v];
+    if (old.disc && want.indexOf(old.disc) < 0) old.disc = null;
+  }
+  for (var h = 0; h < want.length && h < 4; h++) {
+    var wd = want[h], found = null;
+    for (var q = 0; q < beaconLoops.length; q++) if (beaconLoops[q].disc === wd) { found = beaconLoops[q]; break; }
+    if (found) continue;
+    for (var q2 = 0; q2 < beaconLoops.length; q2++) if (!beaconLoops[q2].disc) { found = beaconLoops[q2]; break; }
+    if (!found && beaconLoops.length < 4) { found = makeDiscLoop(); beaconLoops.push(found); }
+    if (found) { found.disc = wd; found.tier = -1; }
+  }
+  for (var n = 0; n < beaconLoops.length; n++) {
+    var L = beaconLoops[n], d2 = L.disc;
+    if (!d2 || SFX.muted || round.over) {
+      L.gainValue = 0;
+      L.g.gain.setTargetAtTime(0, t, 0.12);
+      continue;
+    }
+    var tier = d2.tier || 0;
+    var a = spatialAudio(d2, 20);
+    if (L.tier !== tier) {
+      L.tier = tier;
+      if (tier === 0) { setWave(L.o1, 'sine'); setWave(L.o2, 'sine'); setWave(L.o3, 'sine'); L.g1.gain.value = 1; L.g2.gain.value = 0.25; L.g3.gain.value = 0; }
+      else if (tier === 1) { setWave(L.o1, 'sine'); setWave(L.o2, 'triangle'); setWave(L.o3, 'sine'); L.g1.gain.value = 0.7; L.g2.gain.value = 0.35; L.g3.gain.value = 0.12; }
+      else { setWave(L.o1, 'sawtooth'); setWave(L.o2, 'square'); setWave(L.o3, 'sine'); L.g1.gain.value = 0.55; L.g2.gain.value = 0.22; L.g3.gain.value = 0.2; }
+    }
+    var f1, cut, vol;
+    if (tier === 0) { f1 = 72; cut = 280; vol = 0.012; }
+    else if (tier === 1) { f1 = 420; cut = 1600; vol = 0.008; }
+    else { f1 = 46; cut = 180; vol = 0.014; }
+    L.o1.frequency.setTargetAtTime(f1, t, 0.1);
+    L.o2.frequency.setTargetAtTime(tier === 1 ? f1 * 2.01 : f1 * 0.5, t, 0.1);
+    L.o3.frequency.setTargetAtTime(f1 * 1.5, t, 0.1);
+    L.lp.frequency.setTargetAtTime(cut, t, 0.1);
+    var near = clamp(1 - a.dist / 18, 0, 1);
+    L.gainValue = vol * near * near;
+    L.g.gain.setTargetAtTime(L.gainValue, t, 0.15);
+    setPan(L.pan, a.pan, t);
+  }
+}
 function updateTimedPortal() {
   var po = map.portals[0];
   if (!po || po.open || round.over || simTime < PORTAL_TIME) return;
@@ -1592,7 +1743,7 @@ function checkPortalAndHeal(f) {
         continue;
       }
       if (needsHeal) {
-        h.used = true;
+        h.used = true; h.goneAt = simTime;
         f.armR = true; f.armL = true; f.torso = 0; f.hits = 0; f.shieldBroken = false; f.shieldCrack = false; f.shieldCrackT = 0; f.wounds = 0;
         f.flash = 0.25; f.healFlash = 0.35;
         if (f.ai) f.ai.flee = false;
@@ -1982,6 +2133,16 @@ function camGoalInner() {
     var close = Math.max(g.z, Math.min(duelZoom(), fit));
     g.z += (close - g.z) * e;
     g.x += ((P.x + A.x) / 2 - g.x) * e; g.y += ((P.y + A.y) / 2 - g.y) * e;
+  }
+  // v5.7: riding zooms out further, more at speed, and pushes back in as riders close
+  if (P.disc && P.alive && !round.over) {
+    var rsp = Math.hypot(P.vx, P.vy);
+    var speedK = clamp(rsp / 15, 0, 1);
+    var gap = A && alive(A) ? dist2(P, A) : 40;
+    var farK = clamp((gap - 5) / 24, 0, 1);
+    var out = (0.16 + 0.30 * speedK) * (0.18 + 0.82 * farK);
+    var floorR = S0 * 0.40 * cs;
+    g.z = Math.max(floorR, g.z * (1 - out));
   }
   return g;
 }
@@ -3462,7 +3623,7 @@ function checkHealSmash(f) {
       if (D.chain) { w.bvx *= -0.3; w.bvy *= -0.3; } else w.w *= -0.25;
       w.recoil = 0.08;
       if (hk.hp <= 0) {
-        hk.used = true; hk.broken = true;
+        hk.used = true; hk.broken = true; hk.goneAt = simTime;
         chipBurst(hk.x, hk.y, 16, '#5dff7a', fx / fl, fy / fl, 7);
         chipBurst(hk.x, hk.y, 8, '#e8ffe8', fx / fl, fy / fl, 6);
         sndAt(hk, 'crumble', 'wall');
@@ -4163,6 +4324,19 @@ function polyPath(pts) {
 }
 
 
+function drawAltar(d) {
+  if (d.ax === undefined) return;
+  var z = cam.zoom, TR = TIERS[d.tier || 0];
+  var pulse = 0.55 + 0.2 * Math.sin(simTime * 2.2 + d.ax);
+  ctx.save();
+  ctx.translate(d.ax, d.ay);
+  circle(0.12, 0.16, 1.85, 'rgba(0,0,0,0.22)');
+  circle(0, 0, 1.72, '#6d675e', '#2c2824', 2 / z);
+  circle(0, 0, 1.38, '#7d776c', '#3a342e', 1.4 / z);
+  circle(0, 0, 1.55, null, 'rgba(' + TR.rgb + ',' + (0.28 + 0.22 * pulse).toFixed(3) + ')', 2.2 / z);
+  circle(0, 0, 1.15, null, 'rgba(' + TR.rgb + ',' + (0.16 + 0.12 * pulse).toFixed(3) + ')', 1.4 / z);
+  ctx.restore();
+}
 function drawDisc(d) {
   var z = cam.zoom;
   var pulse = 0.75 + 0.25 * Math.sin(simTime * 4 + d.x);
@@ -4466,6 +4640,7 @@ function drawWorld() {
   for (var hi4 = 0; hi4 < map.heals.length; hi4++) if (inView(map.heals[hi4].x, map.heals[hi4].y, 3)) drawHeal(map.heals[hi4]);
   drawExhaust();
   drawSpray();
+  for (var ai6 = 0; ai6 < map.discs.length; ai6++) if (inView(map.discs[ai6].ax, map.discs[ai6].ay, 3)) drawAltar(map.discs[ai6]);
   for (var di = 0; di < map.discs.length; di++) if (inView(map.discs[di].x, map.discs[di].y, 3)) drawDisc(map.discs[di]);
 
   for (var rr0 = 0; rr0 < rings.length; rr0++) {
@@ -4804,7 +4979,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.6';
+    var vt = 'Bile v5.7';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -5092,6 +5267,15 @@ var SND = {
     tone({ f0: 200, f1: 3000, dur: 0.25, vol: 0.3, wave: 'sawtooth', lp: 4000 });
     nBurst({ f0: 3000, f1: 6000, dur: 0.3, vol: 0.3, type: 'highpass', delay: 0.1 });
   },
+  healReturn: function () {
+    if (!sfxReady()) return; sfxCount('healReturn');
+    [660, 880, 1320].forEach(function (f, i) { tone({ f0: f, f1: f * 1.02, dur: 0.55, vol: 0.09, wave: 'sine', delay: i * 0.09 }); });
+  },
+  shimmer: function () {
+    if (!sfxReady()) return; sfxCount('shimmer');
+    tone({ f0: 1760, f1: 2340, dur: 0.28, vol: 0.028, wave: 'sine' });
+    tone({ f0: 2630, f1: 2100, dur: 0.22, vol: 0.016, wave: 'sine', delay: 0.06 });
+  },
   heal: function () {
     if (!sfxReady()) return; sfxCount('heal');
     [784, 988, 1175, 1568].forEach(function (f, i) { tone({ f0: f, f1: f * 1.01, dur: 0.35, vol: 0.12, wave: 'sine', delay: i * 0.07 }); });
@@ -5358,6 +5542,7 @@ function sndWatch(dt) {
     st.disc = mounted;
   }
   humUpdate();
+  beaconUpdate();
   if (round.over && !sndPrev.over) {
     var w = round.winner;
     if (w === 'p' || w === 'ep') SND.win(); else if (w === 'a' || w === 'ea') SND.lose();
@@ -5920,6 +6105,8 @@ function updateWorld(dt) {
   if (pendingBash > 0) { pendingBash -= dt; if (pendingBash <= 0) { pendingBash = 0; P.bashReq = true; } }
   pathBudget = 1;
   updateTimedPortal();
+  updateHealRespawn();
+  updateBeacons();
   for (i = 0; i < foes.length; i++) {
     f = foes[i];
     if (!f.alive && foes.length > 1) continue;
@@ -6172,6 +6359,11 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v57: {
+    respawn: updateHealRespawn,
+    beacons: function () { return beaconLoops.map(function (L) { return { on: !!L.disc, tier: L.tier, gain: L.gainValue || 0 }; }); },
+    cam: function () { return { zoom: cam.zoom, goal: camGoal().z }; }
+  },
   v56: {
     god: function () { return GOD; },
     paused: function () { return paused; },

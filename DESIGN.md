@@ -1,6 +1,6 @@
 # Bile — Design Doc
 
-*Living document. Last updated Dec 30, 2026 (live build: v5.6).*
+*Living document. Last updated Dec 30, 2026 (live build: v5.7).*
 *Play: https://dukeboyne-debug.github.io/bile/*
 
 ## What Bile is
@@ -50,14 +50,17 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - A solid hit from the flail, zweihander or two-handed battle axe cracks it, and a second solid hit within ~2 seconds breaks it. Back off and the crack heals *(built in v5.6)*.
 
 ## Discs
-- Rare and worth fighting over *(built in v5.6)*: always 2 blue, adding 1 yellow at round 5+ and 1 red at round 10+, never more than 4.
+- Rare and worth fighting over. Mechanics ladder *(built in v5.7)*: no discs in rounds 1–3, 1 blue at round 4, 2 blue at round 6, plus 1 yellow at round 8 and 1 red at round 10, never more than 4. Weapon unlocks are unchanged.
 - On a disc everyone moves at the same speed; weapon and wound slowdowns don't apply *(built in v5.6)*.
 - Jump off or get knocked off and the disc keeps sliding on its momentum until friction stops it *(built in v5.6)*.
 - A solid hit from someone on foot can knock a rider off. The sickle is best at it *(built in v5.6)*.
 - Weapons and heal kits can only be picked up on foot. Riding over one plays a subtle dull "nope" sound *(built in v5.6)*.
 - Lava kills a disc rider instantly; the disc keeps flying on its course, riderless *(built in v5.6)*.
 - A small pointer on the rim shows where the rider is steering, replacing the old ID pips *(built in v5.6)*.
-- Over water at speed, a disc kicks up a white rooster-tail spray behind it that grows with speed, plus a hiss *(built in v5.6)*.
+- Over water at speed, a disc kicks up a white rooster-tail spray behind it that grows with speed, plus a hiss *(built in v5.6)*. Riders also skim over inland ponds and throw the same spray.
+- Disc altars *(built in v5.7)*: each disc spawns on a small stone dais with a faint glowing ring. Once the disc is taken, the altar stays empty.
+- Disc camera *(built in v5.7)*: while riding, the camera zooms out noticeably further, more so at speed, so a fast joust shows the approach and the other rider's direction, then pushes back in as riders close. Other camera rules stay.
+- Idle sound beacons *(built in v5.7)*: unridden discs, on their altars or loose, hum quietly in their tier's voice (blue a soft drone, yellow a faint electric whine, red a low growl). Positional and short range.
 
 ## Portal
 - One per map. It pushes everything away instead of pulling things in, with outward-flowing visuals *(built in v5.6)*.
@@ -68,12 +71,15 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - No bleed-out timer, because running away bloody is fun.
 - No slowdown when badly wounded (adrenaline), so a near-dead fighter who reaches a heal kit can turn and win. Badly wounded fighters leave a heavier blood trail.
 - 2–3 heal kits per map. Kits can be smashed in 3 solid hits, with visible cracking and a breaking sound; AI rarely does it *(built in v5.6)*.
+- A used or smashed kit respawns about 60 s later at a different valid spot, with a map-wide directional sound cue *(built in v5.7)*.
+- Heal kits give off a very quiet, occasional shimmer, positional and short range *(built in v5.7)*.
 
 ## Terrain
 - Procedural islands with beach, forest, rocks, pits, lava, caverns and castle courtyards. Trees and walls can be chopped.
 - Procedural rocks with irregular shaded outlines and trees with overlapping leafy canopies in mixed greens (no center dot), sometimes clustered in dense choppable groves that act as walls *(built in v5.6)*.
 - Trees, buildings and lava give people on foot a refuge from disc riders.
 - Strange regions every couple of playthroughs: maze, inland seas, pit fields, and more.
+- Inland water *(built in v5.7)*: ponds and lakes are a regular feature of normal islands, not only the strange inland-seas islands. Most are wadeable shallows, like the shoreline: slow walking, fighting allowed, no drowning. Some have a deep middle, and only deep water drowns. Shallows are light, clear water and deep is dark blue. AI pathing treats shallows as slow ground, not walls.
 
 ## Controls
 - Twin sticks: left stick moves, right stick works the weapon. Hold shield; tap shield to bash.
@@ -82,13 +88,9 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
-- **Disc camera:** while riding, the camera zooms out noticeably further (you're elevated and see more), scaling up with speed so a fast joust shows the whole approach and the enemy's direction, then pushes in as you close. The rest of the camera rules stay.
-- **Heal kit respawn:** a used or smashed kit respawns about 60 s later in a different spot, with a map-wide directional sound cue, so there's always a way to fight your way back.
-- **Inland water:** ponds and lakes are a regular feature of normal islands (not only the strange inland-seas islands). Most ponds are wadeable shallows, like the shoreline: you can walk and fight in them, but slowly, and you don't drown. Some have a deep middle, and only deep water drowns you. Shallows are light, clear water and deep is dark blue, so the difference is visible. Riders skim over and throw spray.
-- **Idle sound beacons:** unridden discs hum quietly in their own voice (blue a soft drone, yellow a faint electric whine, red a low growl); heal kits give off a very quiet, occasional shimmer or chime. All positional with short range, so you find them by ear when nearby.
-- **Disc altars:** discs spawn resting on a small stone dais with a faint glowing ring, planted by the system. Once the disc is taken the altar stays empty, a cue that someone has it.
-- **Mechanics ladder:** introduce one mechanic at a time. Rounds 1–3 have no discs. Round 4 brings a single blue disc, a mystery with no explanation. Round 6 brings 2 blue discs for jousting, round 8 adds a yellow, and round 10 adds a red (max 4). Weapon unlocks stay as they are. Heal kits, portal and hazards should ramp gradually too.
-*(Empty — all v5.6 items built.)*
+*(Empty — all v5.7 items built.)*
+
+v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
 
 ## Later ideas
 - **Vector arena (Warrior throwback):** a rare arena where the simulation glitches into a 1979 vector style: black floor, glowing line art, two pits, same physics underneath. Homage to the style only, not Warrior's exact art or layout.
