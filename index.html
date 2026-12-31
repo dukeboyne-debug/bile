@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.8</title>
+<title>Bile v5.9</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.8 -->
+<!-- Bile v5.9 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -48,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.8 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.9 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -413,6 +413,14 @@ var types = islandTypes(sites.length);
       if (g.sd[im] >= 3.2 && inWeirdZone(mx, my)) { g.reg[im] = RT.castle; g.reg2[im] = RT.castle; g.blend[im] = 0; }
     }
     map.hasCastle = true;
+  }
+  map.homage = run.round <= 2 && !WEIRD_PARAM;
+  if (map.homage) {
+    for (var hm = 0; hm < g.reg.length; hm++) { g.reg[hm]=RT.grass; g.reg2[hm]=RT.grass; g.blend[hm]=0; }
+    map.hasCavern=false;map.hasCastle=false;map.regions.forEach(function(q){q.type='grass';q.ti=RT.grass;});
+  } else {
+    if(map.diff.lava>0)ensureBiome([RT.rocky,RT.desert],(map.seed&1)?RT.rocky:RT.desert);
+    if(map.diff.pits>0)ensureBiome([RT.rocky,RT.castle],RT.rocky);
   }
 }
 function inWeirdZone(x, y) { var z = map.weirdZone; return !!z && Math.hypot(x - z.x, y - z.y) < z.r; }
@@ -1108,6 +1116,151 @@ function clearOfSpawns(x, y, R, sp, extra) {
   return true;
 }
 
+// ---------- v5.9: homage islands and terrain rules ----------
+function decorRandom(salt) {
+  var x=((map.seed>>>0)^Math.imul(run.round+1,2654435761)^salt)>>>0;
+  return function(){x=(x+0x6D2B79F5)>>>0;var t=x;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return ((t^(t>>>14))>>>0)/4294967296;};
+}
+function lavaBiome(r){return r===RT.rocky||r===RT.desert||r===RT.cavern;}
+function pitBiome(r){return r===RT.rocky||r===RT.castle;}
+function ensureBiome(types,replacement) {
+  var g=map.grid,counts={},n=0;
+  for(var i=0;i<g.reg.length;i++) {
+    if(g.sd[i]<=6)continue;
+    var r=g.reg[i];counts[r]=(counts[r]||0)+1;
+    if(types.indexOf(r)>=0)n++;
+  }
+  if(n*g.cell*g.cell>=700)return;
+  var candidates=[RT.forest,RT.tundra,RT.plains,RT.grass,RT.pits,RT.rocky,RT.desert];
+  candidates=candidates.filter(function(r){return counts[r]>0;});
+  candidates.sort(function(a,b){return counts[b]-counts[a];});
+  // Prefer a sufficiently large existing zone.
+  var large=candidates.filter(function(r){return counts[r]*g.cell*g.cell>=700;});
+  var old=large.length?large[0]:candidates.sort(function(a,b){return counts[b]-counts[a];})[0];
+  if(old===undefined)return;
+  for(var j=0;j<g.reg.length;j++) {
+    if(g.sd[j]>0&&g.reg[j]===old)g.reg[j]=replacement;
+    if(g.sd[j]>0&&g.reg2[j]===old)g.reg2[j]=replacement;
+  }
+  for(var k=0;k<map.regions.length;k++)if(map.regions[k].ti===old){
+    map.regions[k].ti=replacement;
+    map.regions[k].type=replacement===RT.rocky?'rocky':'desert';
+  }
+}
+function hazardFootprint(p,test,dry) {
+  function good(x,y) {
+    if(dry&&(coastSD(x,y)<1.0||lakeAt(x,y,1.0)>0))return false;
+    return !test||test(regionAt(x,y));
+  }
+  if(!good(p.x,p.y))return false;
+  for(var i=0;i<p.pts.length;i++) {
+    var a=p.pts[i],b=p.pts[(i+1)%p.pts.length];
+    var pts=[a,{x:(a.x+b.x)/2,y:(a.y+b.y)/2}];
+    for(var j=0;j<pts.length;j++) {
+      var q=pts[j];
+      if(!good(q.x,q.y)||!good((q.x+p.x)/2,(q.y+p.y)/2))return false;
+      if(dry){
+        var dx=q.x-p.x,dy=q.y-p.y,d=Math.hypot(dx,dy)||1;
+        if(!good(q.x+dx/d,q.y+dy/d))return false;
+      }
+    }
+  }
+  return true;
+}
+function placeBiomeHazard(test,rad,lava,sp) {
+  var g=map.grid,cells=[];
+  for(var i=0;i<g.reg.length;i+=5)if(g.sd[i]>4&&(!test||test(g.reg[i])))cells.push(i);
+  if(!cells.length)return false;
+  for(var t=0;t<180;t++) {
+    var id=cells[Math.floor(rnd()*cells.length)];
+    var x=g.x0+(id%g.nx)*g.cell+(rnd()-.5)*g.cell;
+    var y=g.y0+Math.floor(id/g.nx)*g.cell+(rnd()-.5)*g.cell;
+    var r=t>100?Math.min(rad,1.3):rad;
+    var p=pitPoly(x,y,r,rr(1,1.35),rnd()*Math.PI,lava);
+    if(coastSD(x,y)<r*1.6+2||!clearOfSpawns(x,y,r*1.6,sp,4))continue;
+    if(!hazardFootprint(p,test,true))continue;
+    var clash=false,remove=[];
+    for(var j=0;j<map.pits.length;j++) {
+      var q=map.pits[j];
+      if(Math.hypot(x-q.x,y-q.y)<(p.r+q.r)*.7+1.8){clash=true;break;}
+    }
+    if(clash)continue;
+    for(var k=0;k<map.obs.length;k++){
+      var o=map.obs[k];
+      if(Math.hypot(x-o.x,y-o.y)<p.r+obsRadius(o)+.8){
+        if(o.kind==='wall'){clash=true;break;}
+        remove.push(o);
+      }
+    }
+    if(clash||remove.length>5)continue;
+    if(remove.length) {
+      map.obs=map.obs.filter(function(o){return remove.indexOf(o)<0;});
+      buildObsHash();
+    }
+    map.pits.push(p);
+    return true;
+  }
+  return false;
+}
+function applyBiomeHazards(sp) {
+  var anomaly=decorRandom(0x59a7)()<0.1;
+  map.anomaly=anomaly;
+  if(map.homage)return;
+  var old=map.pits.slice(),keep=[],move=[];
+  for(var i=0;i<old.length;i++) {
+    var p=old[i];
+    if(hazardFootprint(p,pitBiome,false))keep.push(p);
+    else move.push(p);
+  }
+  map.pits=keep;
+
+  // Lava first, so relocated pits don't consume all of the rocky ground.
+  map.hasLava=false;
+  if(map.diff.lava>0) {
+    for(var l=0;l<map.diff.lava;l++) {
+      if(placeBiomeHazard(lavaBiome,rr(1.3,2.4)*map.diff.lavaSize,true,sp))map.hasLava=true;
+    }
+  }
+
+  var pitFailures=0;
+  for(var j=0;j<move.length;j++) {
+    var q=move[j];
+    var prefer=rnd()<.8;
+    if(prefer&&pitFailures<3) {
+      if(placeBiomeHazard(pitBiome,Math.min(2.6,Math.max(1.2,q.r/1.6)),false,sp)){pitFailures=0;continue;}
+      pitFailures++;
+    }
+    // Keep a minority in the original pit fields; use them as fallback if rocky ground is full.
+    if(!map.pits.some(function(o){return Math.hypot(o.x-q.x,o.y-q.y)<(o.r+q.r)*.8+2;})) {
+      // Restore only if the original spot is still clear of the surrounding scenery.
+      if(!inObs(q.x,q.y,q.r)&& !prefer)map.pits.push(q);
+    }
+  }
+  // Generate pits in preferred biomes even when this island has no old pit-field region.
+  if(map.diff.pits>0) {
+    var want=Math.max(8,Math.min(old.length,map.weird==='pits'?35:12));
+    for(var extra=0;map.pits.filter(function(p){return !p.lava;}).length<want&&extra<12;extra++) {
+      if(!placeBiomeHazard(pitBiome,rr(1.3,2.2),false,sp))break;
+    }
+    // Maintain some pits where preferred ground is full.
+    var fallback=function(r){return r===RT.pits||r===RT.desert||r===RT.rocky;};
+    while(map.pits.filter(function(p){return !p.lava;}).length<Math.min(want,8)) {
+      if(!placeBiomeHazard(fallback,rr(1.2,1.8),false,sp))break;
+    }
+  }
+
+  if(anomaly) {
+    var odd=function(r){return r===RT.forest||r===RT.grass||r===RT.plains;};
+    if(map.diff.lava>0) {
+      var before=map.pits.length;
+      if(placeBiomeHazard(odd,1.8,true,sp)){map.pits[before].anomaly=true;map.hasLava=true;}
+    } else if(map.diff.pits>0) {
+      var b2=map.pits.length;
+      if(placeBiomeHazard(odd,1.8,false,sp))map.pits[b2].anomaly=true;
+    }
+  }
+}
+
 function genMap(s) {
   seed = s >>> 0; seedRng(seed);
 map.seed = seed;
@@ -1151,7 +1304,7 @@ map.diff = islandDiff(run.round);
     buildObsHash();
     // scatter contents by biome: open biomes stay nearly empty, dense ones get crowded
     var step = 2.2;
-    for (var y = -map.by; y < map.by; y += step) for (var x = -map.bx; x < map.bx; x += step) {
+    for (var y = -map.by; !map.homage && y < map.by; y += step) for (var x = -map.bx; x < map.bx; x += step) {
       var px = x + rr(0, step), py = y + rr(0, step);
       var cd = coastSD(px, py);
       if (cd < 1.2) continue;
@@ -1216,7 +1369,7 @@ map.diff = islandDiff(run.round);
         addPit(wpx, wpy, rr(1.2, 2.6), false, sp);
       }
     }
-    if (map.weird !== 'seas') {
+    if (map.weird !== 'seas' && !map.homage) {
       // v5.7.1: ponds and lakes are a regular feature. Most are wadeable shallows; some have a deep middle.
       var wantP = 1 + (rnd() < 0.6 ? 1 : 0) + (rnd() < 0.3 ? 1 : 0);
       for (var wp2 = 0; wp2 < 500 && map.lakes.length < wantP; wp2++) {
@@ -1254,19 +1407,7 @@ map.diff = islandDiff(run.round);
       map.pits = map.pits.filter(function (pt) { return !inLake(pt.x, pt.y, pt.r + 0.5); });
       buildObsHash();
     }
-    // lava: occasional, only inside the pit-field zone
-    map.hasLava = false;
-if (map.diff.lava > 0) {
-  var nl = map.diff.lava, lz = map.diff.lavaSize;
-  for (var l = 0; l < nl; l++) for (var lt = 0; lt < 160; lt++) {
-    var lx = rr(-map.bx, map.bx), ly = rr(-map.by, map.by);
-    if (coastSD(lx, ly) < 4) continue;
-    var lr = regionAt(lx, ly);
-    if (lr !== RT.pits && !(lt > 70 || map.diff.lavaSpread > l)) continue;
-    if (lr === RT.cavern || lr === RT.castle || lr === RT.beach) continue;
-    if (addPit(lx, ly, rr(1.3, 2.4) * lz, true, sp)) { map.hasLava = true; break; }
-  }
-}
+    applyBiomeHazards(sp);
     buildObsHash();
     map.spawns = [sA, sB];
     map.sliverFills = closeSlivers();
@@ -1278,6 +1419,7 @@ if (map.diff.lava > 0) {
   }
   map.spawns = [sA, sB];
   fixConnectivity();
+  if(map.homage){map.obs=[];map.pits=[];map.lakes=[];map.hasLava=false;buildObsHash();}
   map.reach = connGrid();
   placeDiscs();
   prepareDestructibles();
@@ -1370,6 +1512,7 @@ function freeTerrain() {
 }
 function buildTerrain() {
   freeTerrain();
+  makeTerrainDecor();
   terrDirty = false;
   var g = map.grid;
   var wW = (g.nx - 1) * g.cell, wH = (g.ny - 1) * g.cell;
@@ -1380,7 +1523,7 @@ function buildTerrain() {
   for (var id = 0; id < cols.length; id++) {
     var sd = g.sd[id];
     if (sd <= 0.3) { cols[id] = -1; continue; }
-    var c1 = REG_COL[g.reg[id]] || REG_COL[5], c2 = REG_COL[g.reg2[id]] || c1, b = g.blend[id];
+    var c1 = map.homage ? [20,245,60] : (REG_COL[g.reg[id]] || REG_COL[5]), c2 = map.homage ? c1 : (REG_COL[g.reg2[id]] || c1), b = g.blend[id];
     var wet = sd < 1.0 ? 0.35 : 0; // wet sand right at the coast
     var rr0 = c1[0] * (1 - b) + c2[0] * b, gg = c1[1] * (1 - b) + c2[1] * b, bb = c1[2] * (1 - b) + c2[2] * b;
     rr0 = rr0 * (1 - wet) + 150 * wet; gg = gg * (1 - wet) + 160 * wet; bb = bb * (1 - wet) + 130 * wet;
@@ -1420,6 +1563,61 @@ function drawTerrain(T) {
     ctx.drawImage(q.c, x0 - q.x + TERR_PAD, y0 - q.y + TERR_PAD, x1 - x0, y1 - y0, T.x0 + x0 / ppu, T.y0 + y0 / ppu, (x1 - x0) / ppu, (y1 - y0) / ppu);
   }
 }
+function makeTerrainDecor() {
+  var R=decorRandom(0x519f),grid=[],flowers=[];
+  if(map.homage) {
+    // Deliberately irregular: unequal spacing, abrupt kinks, and occasional shifted sections.
+    for(var axis=0;axis<2;axis++) {
+      var lo=axis?-map.by:-map.bx,hi=axis?map.by:map.bx;
+      var start=axis?-map.bx-2:-map.by-2,end=axis?map.bx+2:map.by+2;
+      for(var v=lo;v<hi;v+=2.2+R()*4.2) {
+        var shift=(R()-.5)*3,prev=null;
+        for(var u=start;u<=end+3;u+=2+R()*4) {
+          if(R()<.13)shift=(R()-.5)*4.5;
+          var across=v+shift+(R()-.5)*1.8;
+          var along=u+(R()-.5)*1.8;
+          var point=axis?[along,across]:[across,along];
+          if(prev&&R()>.06)grid.push([prev[0],prev[1],point[0],point[1]]);
+          prev=point;
+        }
+      }
+    }
+  }
+  var palette=map.homage?['#ffffff','#ffed45','#f45cff','#fff3b0']:['#fff4d6','#ffe45c','#f2a6d8','#e9dcff'];
+  var count=Math.min(1800,Math.floor(map.area/(map.homage?18:30)));
+  for(var i=0;i<count;i++) {
+    var x=(R()*2-1)*map.bx,y=(R()*2-1)*map.by;
+    var rg=regionAt(x,y);
+    if(rg!==RT.grass&&rg!==RT.plains)continue;
+    if(coastSD(x,y)<1||lakeAt(x,y,.6)||inPit(x,y,.5)||inLava(x,y,.5)||inObs(x,y,.3))continue;
+    var n=1+Math.floor(R()*3),col=palette[Math.floor(R()*palette.length)];
+    for(var j=0;j<n;j++) {
+      var fx=x+(j?(R()-.5)*1.6:0),fy=y+(j?(R()-.5)*1.6:0);
+      var fr=regionAt(fx,fy);
+      if((fr!==RT.grass&&fr!==RT.plains)||coastSD(fx,fy)<.8||lakeAt(fx,fy,.4)||inPit(fx,fy,.3)||inLava(fx,fy,.3)||inObs(fx,fy,.2))continue;
+      flowers.push({x:fx,y:fy,col:col,r:.24+R()*.12});
+    }
+  }
+  map.decor={grid:grid,flowers:flowers};
+}
+function paintFlowers(t,bx0,by0,bx1,by1) {
+  var fs=map.decor.flowers;
+  t.save();
+  for(var i=0;i<fs.length;i++) {
+    var f=fs[i];
+    if(f.x<bx0-1||f.x>bx1+1||f.y<by0-1||f.y>by1+1)continue;
+    t.fillStyle=f.col;t.beginPath();
+    for(var k=0;k<4;k++) {
+      var a=k*Math.PI/2,x=f.x+Math.cos(a)*f.r*.55,y=f.y+Math.sin(a)*f.r*.55;
+      t.moveTo(x+f.r*.48,y);t.arc(x,y,f.r*.48,0,Math.PI*2);
+    }
+    t.fill();
+    t.fillStyle=f.col==='#ffed45'||f.col==='#ffe45c'?'#76521c':'#ffe45c';
+    t.beginPath();t.arc(f.x,f.y,f.r*.32,0,Math.PI*2);t.fill();
+  }
+  t.restore();
+}
+
 function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   function offTile(x, y, r) { return x + r < bx0 || x - r > bx1 || y + r < by0 || y - r > by1; }
   // deep water base
@@ -1430,7 +1628,7 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   coastPath(); t.strokeStyle = '#2a5a6e'; t.lineWidth = SURF * 2; t.stroke();
   coastPath(); t.strokeStyle = '#3f7a8c'; t.lineWidth = SURF * 1.2; t.stroke();
   coastPath(); t.strokeStyle = '#5a96a4'; t.lineWidth = SURF * 0.5; t.stroke();
-  coastPath(); t.fillStyle = '#686e40'; t.fill();
+  coastPath(); t.fillStyle = map.homage ? '#14F53C' : '#686e40'; t.fill();
   t.save(); coastPath(); t.clip();
   // cells: region tints with blend, precomputed once and merged into same-colour runs
   var cs = g.cell + 0.02;
@@ -1456,10 +1654,20 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   t.save(); t.beginPath();
   for (var q = 0; q < map.coast.length; q++) { var pc = map.coast[q]; if (q === 0) t.moveTo(pc.x, pc.y); else t.lineTo(pc.x, pc.y); }
   t.closePath(); t.clip();
-  t.strokeStyle = 'rgba(20,30,15,0.10)'; t.lineWidth = 1 / ppu;
+  t.strokeStyle = map.homage ? 'rgba(5,45,12,0.62)' : 'rgba(20,30,15,0.10)';
+  t.lineWidth = (map.homage ? 1.6 : 1) / ppu;
   t.beginPath();
-  for (var gx = -map.bx; gx < map.bx; gx += 1.5) { if (gx < bx0 - 1 || gx > bx1 + 1) continue; t.moveTo(gx, -map.by); t.lineTo(gx, map.by); }
-  for (var gy = -map.by; gy < map.by; gy += 1.5) { if (gy < by0 - 1 || gy > by1 + 1) continue; t.moveTo(-map.bx, gy); t.lineTo(map.bx, gy); }
+  if(map.homage) {
+    var grid=map.decor.grid;
+    for(var gd=0;gd<grid.length;gd++) {
+      var ln=grid[gd];
+      if(Math.max(ln[0],ln[2])<bx0-1||Math.min(ln[0],ln[2])>bx1+1||Math.max(ln[1],ln[3])<by0-1||Math.min(ln[1],ln[3])>by1+1)continue;
+      t.moveTo(ln[0],ln[1]);t.lineTo(ln[2],ln[3]);
+    }
+  } else {
+    for (var gx = -map.bx; gx < map.bx; gx += 1.5) { if (gx < bx0 - 1 || gx > bx1 + 1) continue; t.moveTo(gx, -map.by); t.lineTo(gx, map.by); }
+    for (var gy = -map.by; gy < map.by; gy += 1.5) { if (gy < by0 - 1 || gy > by1 + 1) continue; t.moveTo(-map.bx, gy); t.lineTo(map.bx, gy); }
+  }
   t.stroke();
   t.restore();
   // v5.2 inland lakes
@@ -1496,6 +1704,7 @@ function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
       t.restore();
     }
   }
+  paintFlowers(t,bx0,by0,bx1,by1);
   // obstacles
   for (var k2 = 0; k2 < map.obs.length; k2++) {
     var o = map.obs[k2];
@@ -1996,6 +2205,7 @@ function updatePauseBtn() {
 function togglePause() {
   if (round.over) return;
   paused = !paused;
+  if(paused)musicHold();
   updatePauseBtn();
 }
 bindBtn('pause', togglePause);
@@ -2031,6 +2241,7 @@ function discUnder(f) {
 }
 function mountDisc(f, d) {
   d.rider = f; f.disc = d; f.mountCd = 0;
+  if(d.facing===undefined)d.facing=f.face;
   d.vx = f.vx * 0.6; d.vy = f.vy * 0.6;
   f.x = d.x; f.y = d.y;
   stats.mounts++;
@@ -2525,6 +2736,26 @@ function poseArms(f) {
 }
 
 // torso: square up to a nearby foe, otherwise face travel; turn to keep the weapon out from behind the back
+function turnVisual(a,b,rate,dt) {
+  if(!isFinite(a)||!isFinite(b))return isFinite(b)?b:0;
+  return wrap(a+wrap(b-a)*(1-Math.exp(-rate*dt)));
+}
+function updateVisualFacing(f,dt) {
+  if(f.visHead===undefined){f.visHead=f.face;f.visBody=f.face;}
+  var look=f.face;
+  if(f.shieldMode && !f.isAI && f.aiming && isFinite(f.shT))look=f.shT;
+  else if(!f.isAI && f.aiming && isFinite(f.axeT))look=f.axeT;
+  else {
+    var target=f.isAI?(f.ai&&f.ai.tgt):(A);
+    if(f.isAI&&f.ai&&f.ai.flee&&f.mv&&f.mv.m>.12)look=Math.atan2(f.mv.y,f.mv.x);
+    else if(target&&target.alive&&!target.falling&&Math.hypot(target.x-f.x,target.y-f.y)<14)look=Math.atan2(target.y-f.y,target.x-f.x);
+    else if(f.mv&&f.mv.m>.12)look=Math.atan2(f.mv.y,f.mv.x);
+  }
+  f.visHead=turnVisual(f.visHead,look,20,dt);
+  // The rendered body follows the head; the physical facing remains untouched.
+  f.visBody=turnVisual(f.visBody,f.visHead,4.5,dt);
+}
+
 function updateFacing(f, v, dt) {
   if (f.stunT > 0) return;
   var o = f === P ? A : (f.ai.tgt || P), goal = null, rate = 7;
@@ -3492,6 +3723,8 @@ function stepFighter(f, dt) {
     // disc: much faster top speed, slower to accelerate, drifts in turns
     var d = f.disc;
     if (f.isAI) mv = riderAvoidLava(f, mv, dt);
+    if(d.facing===undefined)d.facing=f.face;
+    if(mv&&mv.m>.12)d.facing=turnVisual(d.facing,Math.atan2(mv.y,mv.x),13,dt);
     var DACC = 15, DMAX = 6.2 * 2.75, DFR = 0.75;
     if (regionAt(f.x, f.y) === RT.tundra) DFR = 0.5;
     if (d.tier) { var TR = TIERS[d.tier]; DMAX *= TR.speed; DACC *= TR.acc; DFR *= TR.grip; }
@@ -3540,6 +3773,7 @@ function stepFighter(f, dt) {
   }
 
   updateFacing(f, v, dt);
+  updateVisualFacing(f, dt);
   stepArms(f, dt);
 
   f.hitCd = Math.max(0, f.hitCd - dt);
@@ -4160,6 +4394,13 @@ function drawBody(x, y, face, opt) {
     ctx.beginPath(); ctx.ellipse(-r * 0.1, 0, r * 0.50, r * 0.80, 0, 0, Math.PI * 2);
     ctx.strokeStyle = 'rgba(255,236,190,0.42)'; ctx.lineWidth = 1.4 / cam.zoom; ctx.stroke();
   }
+  if(opt.accent) {
+    for(var sh= -1;sh<=1;sh+=2) {
+      ctx.beginPath();ctx.ellipse(-.04,sh*.68,.39,.27,0,0,Math.PI*2);
+      ctx.fillStyle=opt.flash?'#f2e6d0':opt.accent;ctx.fill();
+      ctx.strokeStyle='#1d1712';ctx.lineWidth=1.5/cam.zoom;ctx.stroke();
+    }
+  }
   if (opt.head) circle(r * 0.22, 0, r * 0.46, opt.flash ? '#fff4e0' : opt.skin, '#1d1712', 2 / cam.zoom);
   else circle(r * 0.3, 0, r * 0.22, '#7a1f1a');
   ctx.restore();
@@ -4487,7 +4728,8 @@ function drawFighter(f) {
     heroTrim = HR.trim; // highlight follows the suit; no disc-like circle under the fighter
   }
   drawFeet(f);
-  drawBody(f.x, f.y, f.face, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim });
+  var bodyAngle=f.visBody===undefined?f.face:f.visBody;
+  drawBody(f.x, f.y, bodyAngle, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim, accent:f.isAI?f.accent:heroTrim });
   var twoArc = f.armR && f.armL && f.wpn.def.hands === 2 && isArcWeapon(f.wpn);
   var rightArm = f.armR && isArcWeapon(f.wpn) ? axeVisual(f) : f.ikR;
   if (f.armL) {
@@ -4506,11 +4748,26 @@ function drawFighter(f) {
     drawHand(f, rightArm, skin);
     if (f.armL && f.wpn.def.hands === 2) drawHand(f, twoArc && rightArm.amount > 0.5 ? rightArm.left : f.ikR, skin);
   }
-  if (f.head) circle(f.x + Math.cos(f.face) * 0.22, f.y + Math.sin(f.face) * 0.22, 0.46, f.flash > 0 ? '#fff4e0' : skin, '#1d1712', 2 / cam.zoom);
+  if (f.head) drawHelmet(f,suit);
   if (f.falling && f.fallWhy === 'lava') { ctx.globalAlpha = 0.55 * k; circle(f.x, f.y, 1.6, '#ff6a1a'); }
   else if (f.falling && f.fallWhy === 'water') { ctx.globalAlpha = 0.35 * k; circle(f.x, f.y, 1.5, '#7fb8d0'); }
   ctx.restore();
   ctx.globalAlpha = 1;
+}
+
+function drawHelmet(f,suit) {
+  var a=f.visHead===undefined?f.face:f.visHead;
+  ctx.save();ctx.translate(f.x,f.y);ctx.rotate(a);
+  // A small nose guard and dark visor make the direction of the helmet clear.
+  ctx.beginPath();ctx.ellipse(.22,0,.51,.45,0,0,Math.PI*2);
+  ctx.fillStyle=f.flash>0?'#fff4e0':suit;ctx.fill();
+  ctx.strokeStyle='#1d1712';ctx.lineWidth=2/cam.zoom;ctx.stroke();
+  ctx.beginPath();ctx.moveTo(.40,-.38);ctx.lineTo(.62,-.27);ctx.lineTo(.65,.27);ctx.lineTo(.40,.38);ctx.closePath();
+  ctx.fillStyle='#211b18';ctx.fill();
+  ctx.beginPath();ctx.moveTo(-.22,0);ctx.lineTo(.68,0);
+  ctx.strokeStyle=f.flash>0?'#fff4e0':(f.isAI?(f.accent||'#fff4cf'):HEROES[f.hero||0].trim);
+  ctx.lineWidth=.15;ctx.lineCap='round';ctx.stroke();
+  ctx.restore();
 }
 
 function drawTrail(f) {
@@ -4566,17 +4823,19 @@ function drawDisc(d) {
   circle(0, 0, d.r * 0.62, null, rgb + (0.8 * pulse) + ')', 2 / z);
   if (d.tier === 2) circle(0, 0, d.r * 0.4, null, 'rgba(255,190,150,' + pulse + ')', 2 / z);
   circle(0, 0, d.r * 0.18, TR.col);
-  // v5.6: small rim pointer showing where the rider is steering
-  if (d.rider && d.rider.mv && d.rider.mv.m > 0.12) {
-    var sa = Math.atan2(d.rider.mv.y, d.rider.mv.x);
-    ctx.save(); ctx.rotate(sa);
+  // v5.9: the pointer is part of the rim and turns with the disc's own facing
+  if(d.rider||d.facing!==undefined) {
+    ctx.save();ctx.rotate(d.facing===undefined?(d.rider?d.rider.face:0):d.facing);
     ctx.beginPath();
-    ctx.moveTo(d.r + 0.34, 0);
-    ctx.lineTo(d.r - 0.04, -0.22);
-    ctx.lineTo(d.r - 0.04, 0.22);
+    ctx.moveTo(d.r+0.30,0);
+    ctx.lineTo(d.r-0.08,-0.25);
+    ctx.lineTo(d.r-0.08,0.25);
     ctx.closePath();
-    ctx.fillStyle = '#ffffff'; ctx.fill();
-    ctx.strokeStyle = '#141414'; ctx.lineWidth = 1.6 / z; ctx.stroke();
+    ctx.fillStyle=rgb+pulse+')';ctx.fill();
+    if(d.rider) {
+      ctx.beginPath();ctx.moveTo(d.r*.68,0);ctx.lineTo(d.r*.94,0);
+      ctx.strokeStyle=rgb+pulse+')';ctx.lineWidth=2/z;ctx.stroke();
+    }
     ctx.restore();
   }
 ctx.restore();
@@ -5289,7 +5548,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.8';
+    var vt = 'Bile v5.9';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -6273,16 +6532,21 @@ function hookCheck(att, def) {
 }
 
 // ---------- survival ----------
-// v5.2: AI fighters are muted, generic colorways (suit, sleeve, off-screen arrow); small variations, all dull
+// v5.9: distinct enemy armor, sleeve, off-screen arrow, and accent colors.
+// Scarlet is reserved for the player; lava orange and water blue are avoided.
 var SUITS = [
-  ['#5a564e', '#6b675e', '#8d887c'], // gray-brown
-  ['#565a48', '#676b57', '#888c74'], // olive
-  ['#4e555c', '#5f676e', '#7f878e'], // slate
-  ['#5e564a', '#6f6659', '#908676'], // khaki-brown
-  ['#4f5652', '#606864', '#808884'], // gray-green
-  ['#585350', '#696360', '#898380'], // warm gray
-  ['#52564f', '#63675f', '#83877f'], // stone
-  ['#5b5746', '#6c6855', '#8c8872']  // drab olive
+  ['#9b35f2', '#8230cc', '#c58aff', '#ffe34d'], // violet / yellow
+  ['#e326c7', '#bc20a7', '#ff80e8', '#b8fff0'], // magenta / mint
+  ['#16b85c', '#11964b', '#70e69d', '#ff70d9'], // green / pink
+  ['#a6dc18', '#82b512', '#c9f56b', '#6d20b5'], // lime / purple
+  ['#f2d51b', '#c9b014', '#ffed75', '#7138d8'], // yellow / violet
+  ['#00b99a', '#00977e', '#66e0c8', '#ff65d4'], // teal / pink
+  ['#6e2bc4', '#59229f', '#a879f0', '#b8ff46'], // purple / lime
+  ['#ff4fb3', '#d93692', '#ff8bd0', '#38206e'], // pink / indigo
+  ['#54c52d', '#42a323', '#91e875', '#fff4cf'], // leaf / ivory
+  ['#c13cf0', '#9e2fc8', '#e08bff', '#62f0d0'], // fuchsia / mint
+  ['#0e9f86', '#0b806d', '#52d1b5', '#ffe75e'], // jade / yellow
+  ['#d832ed', '#b327c8', '#ed8cfa', '#ffffff']  // orchid / white
 ];
 // v5.2: human players are bright heroes. Index 0 is the local player; the rest are reserved for future multiplayer heroes.
 var HEROES = [
@@ -6337,8 +6601,10 @@ function spawnEnemies(s0) {
     foes.push(e); taken.push(e);
   }
   if (run.round <= 2 && A.wpn.key !== 'axe') makeWeapon(A, 'axe');
+  var colorOrder=SUITS.slice(),colorRnd=decorRandom(0xc010);
+  for(var cc=colorOrder.length-1;cc>0;cc--){var cj=Math.floor(colorRnd()*(cc+1)),ct=colorOrder[cc];colorOrder[cc]=colorOrder[cj];colorOrder[cj]=ct;}
   for (var k = 0; k < foes.length; k++) {
-    var f = foes[k], su = SUITS[k % SUITS.length]; f.suit = su[0]; f.sleeve = su[1]; f.arrow = su[2]; f.tough = tough;
+    var f = foes[k], su = colorOrder[k % colorOrder.length]; f.suit = su[0]; f.sleeve = su[1]; f.arrow = su[2]; f.accent = su[3]; f.tough = tough;
     f.ai.tgt = foes.length > 1 ? null : P; f.ai.tgtT = 0; f.ai.hunter = k === 0; f.ai.wT = rr(1, 3); f.ai.wGoal = null; f.ai.whim = rr(0, 8);
   }
   P.hero = 0;
@@ -6660,16 +6926,149 @@ var last = performance.now(), ready = false, lastRebuild = -1e9;
 function resetCtx() {
   if (ctx.reset) ctx.reset(); else { var cw = cv.width; cv.width = cw; }
 }
+// ---------- v5.9: original chiptune arrangements for the opening rounds ----------
+// Each melody entry is [MIDI note, duration in sixteenths]; 0 is a rest.
+var MUSIC_SONGS={
+  furElise:{
+    root:57,mode:'minor',
+    unit:.145,
+    melody:[
+      [76,1],[75,1],[76,1],[75,1],[76,1],[71,1],[74,1],[72,1],[69,2],[0,1],
+      [60,1],[64,1],[69,1],[71,2],[0,1],
+      [64,1],[68,1],[71,1],[72,2],[0,1],
+      [64,1],[76,1],[75,1],[76,1],[75,1],[76,1],[71,1],[74,1],[72,1],[69,2],[0,1],
+      [60,1],[64,1],[69,1],[71,2],[0,1],
+      [64,1],[72,1],[71,1],[69,4],[0,4]
+    ],
+    bass:[45,57,52,57, 45,57,52,57, 40,56,52,56, 45,57,52,57, 45,57,52,57, 40,56,45,57, 0,0]
+  },
+  mountainKing:{
+    root:59,mode:'minor',
+    unit:.125,
+    melody:(function(){
+      var m=[
+        [59,2],[61,2],[62,2],[64,2],[66,2],[62,2],[66,4],
+        [65,2],[61,2],[65,4],[64,2],[60,2],[64,4],
+        [59,2],[61,2],[62,2],[64,2],[66,2],[62,2],[66,4],
+        [71,2],[66,2],[62,2],[66,2],[71,4],[0,4]
+      ];
+      return m.concat(m);
+    })(),
+    bass:[47,47,54,54, 49,49,48,48, 47,47,54,54, 47,50,47,0,
+          47,47,54,54, 49,49,48,48, 47,47,54,54, 47,50,47,0]
+  }
+};
+// Round selection is separate from playback; another trigger can select a named piece.
+var MUSIC_BY_ROUND={1:'furElise',2:'mountainKing'};
+var MUSIC_DEFAULTS={detuneCents:0,transpose:0,mode:null,tempo:1};
+var MUSIC={bus:null,song:null,params:Object.assign({},MUSIC_DEFAULTS),override:undefined,mi:0,within:0,tick:0,next:0,nodes:[],level:1};
+
+function musicSelect(id,params) {
+  var song=MUSIC_SONGS[id]||null,opt=Object.assign({},MUSIC_DEFAULTS,params||{});
+  if(MUSIC.song===song&&JSON.stringify(MUSIC.params)===JSON.stringify(opt))return;
+  musicReset();
+  MUSIC.song=song;MUSIC.params=opt;
+}
+// null silences the override; undefined returns selection to the current round.
+function musicTrigger(id,params) {
+  MUSIC.override=id===undefined?undefined:{id:id,params:params||{}};
+  musicUpdate();
+}
+function musicPitch(midi,song,params) {
+  // Neutral pitch path; future mode transformations can remap notes here using song.root/mode.
+  return midi+params.transpose+params.detuneCents/100;
+}
+
+function musicStopNotes() {
+  if(!SFX.ctx)return;
+  var now=SFX.ctx.currentTime;
+  for(var i=0;i<MUSIC.nodes.length;i++) {
+    try{MUSIC.nodes[i].stop(now);}catch(e){}
+  }
+  MUSIC.nodes=[];
+}
+function musicHold() {
+  if(!SFX.ctx||!MUSIC.bus)return;
+  musicStopNotes();
+  MUSIC.next=0;
+  MUSIC.bus.gain.cancelScheduledValues(SFX.ctx.currentTime);
+  MUSIC.bus.gain.setValueAtTime(0,SFX.ctx.currentTime);
+}
+function musicNote(midi,at,dur,wave,vol) {
+  if(!midi)return;
+  midi=musicPitch(midi,MUSIC.song,MUSIC.params);
+  var c=SFX.ctx,o=c.createOscillator(),g=c.createGain();
+  o.type=wave;o.frequency.setValueAtTime(440*Math.pow(2,(midi-69)/12),at);
+  g.gain.setValueAtTime(.0001,at);
+  g.gain.linearRampToValueAtTime(vol,at+.008);
+  g.gain.exponentialRampToValueAtTime(.0001,at+Math.max(.03,dur));
+  o.connect(g);g.connect(MUSIC.bus);
+  o.start(at);o.stop(at+dur+.02);
+  MUSIC.nodes.push(o);
+  o.onended=function(){
+    var i=MUSIC.nodes.indexOf(o);if(i>=0)MUSIC.nodes.splice(i,1);
+    try{o.disconnect();g.disconnect();}catch(e){}
+  };
+}
+function musicReset() {
+  musicHold();
+  MUSIC.mi=0;MUSIC.within=0;MUSIC.tick=0;
+}
+function musicUpdate() {
+  // Never create or unlock an audio context here; use the existing user-unlocked sound.
+  if(!SFX.ctx)return;
+  if(SFX.ctx.state!=='running')return;
+  var choice=MUSIC.override===undefined?{id:MUSIC_BY_ROUND[run.round],params:{}}:MUSIC.override;
+  musicSelect(choice.id,choice.params);
+  var song=MUSIC.song;
+  if(!song||paused||SFX.muted||!P||!round||round.over) {
+    if(MUSIC.next||MUSIC.nodes.length)musicHold();
+    return;
+  }
+  var c=SFX.ctx,now=c.currentTime;
+  if(!MUSIC.bus) {
+    MUSIC.bus=c.createGain();MUSIC.bus.gain.value=0;
+    var lp=c.createBiquadFilter();lp.type='lowpass';lp.frequency.value=2600;
+    MUSIC.bus.connect(lp);lp.connect(SFX.master);
+  }
+  var nearest=Infinity;
+  for(var i=0;i<foes.length;i++) {
+    var f=foes[i];
+    if(f.alive&&!f.falling&&!f.escaped)nearest=Math.min(nearest,Math.hypot(f.x-P.x,f.y-P.y));
+  }
+  var level=clamp((nearest-14)/18,0,1);
+  MUSIC.level=level;
+  MUSIC.bus.gain.setTargetAtTime(level,now,level<1?.12:.35);
+  if(!MUSIC.next||MUSIC.next<now-.25)MUSIC.next=now+.04;
+  var unit=song.unit/MUSIC.params.tempo;
+  while(MUSIC.next<now+.12) {
+    var entry=song.melody[MUSIC.mi];
+    if(MUSIC.within===0)musicNote(entry[0],MUSIC.next,unit*entry[1]*.88,'square',.035);
+    if(MUSIC.tick%2===0) {
+      var bi=Math.floor(MUSIC.tick/2);
+      musicNote(song.bass[bi%song.bass.length],MUSIC.next,unit*1.7,'triangle',.095);
+    }
+    MUSIC.within++;MUSIC.tick++;
+    if(MUSIC.within>=entry[1]) {
+      MUSIC.within=0;MUSIC.mi++;
+      if(MUSIC.mi>=song.melody.length){MUSIC.mi=0;MUSIC.tick=0;}
+    }
+    MUSIC.next+=unit;
+  }
+}
+
 function frame(now) {
   requestAnimationFrame(frame); // scheduled first so one bad frame can't stop the loop
   var dt = clamp((now - last) / 1000, 0, 0.033); last = now;
   if (!ready) return;
   if (paused && !round.over) {
     try { pollGamepad(); } catch (e) { reportError('gamepad', e); }
+    try { musicUpdate(); } catch (e) { reportError('music', e); }
   } else {
     var n = 2, h = dt / n;
     try { for (var i = 0; i < n; i++) update(h); sndWatch(dt); } catch (e) { reportError('update', e); }
     try { atmoUpdate(dt); } catch (e) { reportError('atmosphere', e); }
+    try { musicUpdate(); } catch (e) { reportError('music', e); }
   }
   if (ctx.isContextLost ? ctx.isContextLost() : ctxLost) return;
   if (terrDirty && now - lastRebuild > 1000) { terrDirty = false; lastRebuild = now; try { buildTerrain(); } catch (e) { reportError('terrain rebuild', e); } }
@@ -6689,6 +7088,13 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v59: {
+    music: function(){return {round:run.round,tick:MUSIC.tick,level:MUSIC.level,gain:MUSIC.bus?MUSIC.bus.gain.value:0,nodes:MUSIC.nodes.length,next:MUSIC.next};},
+    musicUpdate:musicUpdate,musicTrigger:musicTrigger,
+    lava:function(x,y){return inLava(x,y,0);},
+    lake:lakeAt,
+    songs:function(){var o={};Object.keys(MUSIC_SONGS).forEach(function(k){var q=MUSIC_SONGS[k];o[k]=[q.melody.reduce(function(a,b){return a+b[1];},0),q.bass.length*2];});return o;}
+  },
   v58: {
     zone: portalZoneR,
     input: function () { return { gamepadMode:gamepadMode, mouse:{x:mouse.x,y:mouse.y,has:mouse.has} }; },

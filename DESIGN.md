@@ -1,6 +1,6 @@
 # Bile — Design Doc
 
-*Living document. Last updated Dec 30, 2026 (live build: v5.8).*
+*Living document. Last updated Dec 30, 2026 (live build: v5.9).*
 *Play: https://dukeboyne-debug.github.io/bile/*
 
 ## What Bile is
@@ -22,6 +22,12 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - You keep your weapon when you win or escape. Dying sends you back to round 1 with an axe.
 - Enemy count ramps slowly, then steeply, capped at 12, with toughness rising after that.
 - Strange islands show up occasionally from round 4 on.
+- Homage rounds 1–2 *(built in v5.9)*: a bright Apple II-style green field with a wildly irregular grid and tiny flowers. No pits, lava, inland ponds, or obstructions; the ocean edge remains. Normal generation resumes at round 3. Explicit `?weird=` test links still generate the requested strange island.
+- Music *(built in v5.9)*: quiet original chiptune arrangements of Für Elise in round 1 and In the Hall of the Mountain King in round 2. The music loops while no opponent is near and fades out as one approaches. No music from round 3 on; mute and pause are respected.
+
+## Fighters
+- Every enemy hero has a unique vibrant armor colorway with a contrasting accent on the shoulders and helmet, chosen from curated pairs. The player's scarlet is reserved *(built in v5.9)*.
+- Every fighter wears a simple helmet. The head turns quickly toward the aim or look direction, and the rendered body follows more slowly; this is visual only *(built in v5.9)*.
 
 ## Weapons
 | Weapon | Hands | Role |
@@ -56,7 +62,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - A solid hit from someone on foot can knock a rider off. The sickle is best at it *(built in v5.6)*.
 - Weapons and heal kits can only be picked up on foot. Riding over one plays a subtle dull "nope" sound *(built in v5.6)*.
 - Lava kills a disc rider instantly; the disc keeps flying on its course, riderless *(built in v5.6)*. AI riders look ahead according to their speed and steer away from lava, though momentum can still carry one in *(built in v5.8)*.
-- A small pointer on the rim shows where the rider is steering, replacing the old ID pips *(built in v5.6)*.
+- The steering pointer is part of the disc's outer rim and matches its color. The disc has its own facing, which turns smoothly and quickly toward the steering direction independently of its sliding momentum, for both the player and AI *(built in v5.9)*.
 - Over water at speed, a disc kicks up a white rooster-tail spray behind it that grows with speed, plus a hiss *(built in v5.6)*. Riders also skim over inland ponds and throw the same spray.
 - Disc altars *(built in v5.7)*: each disc spawns on a small stone dais with a faint glowing ring. Once the disc is taken, the altar stays empty.
 - Disc camera *(built in v5.7)*: while riding, the camera zooms out noticeably further, more so at speed, so a fast joust shows the approach and the other rider's direction, then pushes back in as riders close. Other camera rules stay.
@@ -80,6 +86,8 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Procedural islands with beach, forest, rocks, pits, lava, caverns and castle courtyards. Trees and walls can be chopped.
 - Procedural rocks with irregular shaded outlines and trees with overlapping leafy canopies in mixed greens (no center dot), sometimes clustered in dense choppable groves that act as walls *(built in v5.6)*.
 - Trees, buildings and lava give people on foot a refuge from disc riders.
+- Tiny decorative flowers are scattered on meadow and green ground and baked into the cached terrain *(built in v5.9)*.
+- Lava only forms in rocky, desert, or cavern regions and stays away from water. Pits favor rocky regions and castle ruins. From round 8, every island has a rocky or desert region. About 1 in 10 seeded maps from round 3 on is an anomaly that breaks a hazard rule *(built in v5.9)*.
 - Strange regions every couple of playthroughs: maze, inland seas, pit fields, and more.
 - Inland water *(built in v5.7)*: ponds and lakes are a regular feature of normal islands, not only the strange inland-seas islands. Most are wadeable shallows, like the shoreline: slow walking, fighting allowed, no drowning. Some have a deep middle, and only deep water drowns. Shallows are light, clear water and deep is dark blue. AI pathing treats shallows as slow ground, not walls.
 
@@ -91,25 +99,18 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
-- **Homage opening, rounds 1–2 (Duke, Dec 30 10:00 PM):** bright Apple II-style green field, a wildly irregular grid (an experiment; may look like an error, Duke wants to see it), tiny flowers. No pits, rocks, trees, walls, or obstructions: just light weapons, combat, and blood. Ocean edge kept unless Duke says otherwise. Variety ramps up quickly from round 3.
-- **Homage music:** original chiptune arrangements of public-domain classical pieces the original used (Beethoven's Für Elise, Grieg's In the Hall of the Mountain King). Like the original, music plays only when no opponent is near and fades out as one approaches, so directional sound cues stay clear. Our own arrangement, not copied code or audio. Round 1 plays Für Elise, round 2 plays Hall of the Mountain King; from round 3 on there is no music and the world gets crazier each round.
 - **Faster ramp (Duke, Dec 30):** after the homage rounds, introduce new mechanics fairly rapidly (something new nearly every round), since dying sends players back to round 1 and each run needs fresh surprises.
-- **Terrain logic (Duke, Dec 30 9:56 PM):** hazards follow biome rules instead of pure random. Lava only in rocky, desert, or cavern areas, never in forest/meadow and never overlapping or touching water. Ponds and lakes can go anywhere (a desert oasis is fine). Pits go in rocky areas and ruins. About 1 map in 10 breaks a rule on purpose as an anomaly. When lava unlocks (round 8), ensure a rocky or desert region exists to hold it.
-- **Tiny flowers:** small scattered flowers on meadow ground, purely decorative and cheap (Duke still wants them).
-- **Hero colorways (Duke, Dec 30 9:53 PM):** every enemy hero gets a unique vibrant procedural colorway (main armor color plus a contrasting accent on shoulders/helmet), picked from curated, good-looking color pairs so they never look bad, and identifiable on the battlefield. The player's color stays reserved. Avoid lava orange and water blue.
-- **Helmet / head facing:** a helmet graphic; the head snaps toward the look/aim direction first and the body follows.
-- **Disc facing (Duke, Dec 30 9:45 PM):** the steering pointer becomes part of the disc, the same color as its outer rim. The disc has its own facing angle that rotates smoothly and quickly toward the steering direction (no snapping), separate from its momentum-driven slide, so it reads like a giant flying skateboard turning and sliding. Later, disc designs/graphics will rotate with this facing.
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
 
 v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
 
 ## Later ideas
+- **Homage zones (Duke, Dec 30 10:07 PM):** the original round 1–2 style (bright green, irregular grid, flowers) creeps back later as large biome regions inside the wildlands. Entering one brings the old music back, sometimes perfect, sometimes transformed (detuned, different key, major to minor, slowed): familiar but wrong, haunting. Breaking out returns you to the wildlands. Context decides which version plays.
 - **Factions (Duke, Dec 30):** non-hero armies with muted but matching colors, a bit smaller and weaker, yet capable. They fight heroes and other factions, and groups merge into bigger mobs when they meet. Introduce one faction at a time; later, maps vary procedurally from no factions to up to four warring factions. Not built yet; needs its own build.
 - **Fire build (red disc):** the red disc lays fire only at full throttle. Rip across the field and it leaves a fire wall behind you; slow down to turn and it stops. Each wall lasts about 20–30 s (tune in play) and is impassable on foot. No fuel tank: the full-speed requirement means you can't turn tight enough to ring someone in, only slash long walls. Any disc can fly over fire, but lava kills any rider. Water extinguishes a red disc and ejects its rider. Fire spreads through trees and sends smoke across the parallax layer; burned trees turn to ash and reopen the ground. No health bar: fire never spawns on a fighter's spot and never kills directly, it only blocks, and a rider who closes in can be knocked off by any solid hit. No new controls. Emergent play: cut people off, then jump off and fight or joust.
 - **Vector arena (Warrior throwback):** a rare arena where the simulation glitches into a 1979 vector style: black floor, glowing line art, two pits, same physics underneath. Homage to the style only, not Warrior's exact art or layout.
 - **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Arenas and courtyards can have shallow fountains you can fight in at a slow wade. Man-made stone breaks and natural rock doesn't, and they look different.
 - Tundra ice and frozen sea.
 - Archipelago maps you can only cross by disc.
-- Early-round homage look: flowers, an irregular grid, older colors.
 - AI factions; fire pits with wind-blown smoke; nightmare-war filth deep in.
 - **Multiplayer = Dark Souls-style invasions:** no lobbies, no server browser, and no invade button. If another player is online, the game silently pairs you: one becomes the other's rival hero. If nobody is, you fight the AI. Nobody chooses, and you never know which you're facing. Just turn it on and fight. A tiny hidden matchmaker connects them. Weak AI remain a nuisance. Physics sync over the internet is the hard part, so this comes after the solo game is locked.
