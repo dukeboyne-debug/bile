@@ -85,6 +85,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 *(Empty — all v5.6 items built.)*
 
 ## Later ideas
+- **Vector arena (Warrior throwback):** a rare arena where the simulation glitches into a 1979 vector style: black floor, glowing line art, two pits, same physics underneath. Homage to the style only, not Warrior's exact art or layout.
 - **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Man-made stone breaks and natural rock doesn't, and they look different.
 - Tundra ice and frozen sea.
 - Archipelago maps you can only cross by disc.
