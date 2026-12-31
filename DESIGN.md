@@ -66,7 +66,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 
 ## Wounds
 - No bleed-out timer, because running away bloody is fun.
-- A badly wounded fighter walks about 10% slower and leaves a heavier blood trail.
+- No slowdown when badly wounded (adrenaline), so a near-dead fighter who reaches a heal kit can turn and win. Badly wounded fighters leave a heavier blood trail.
 - 2–3 heal kits per map.
 
 ## Terrain
@@ -86,7 +86,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 2. Two-handed weapons weaken after losing an arm.
 3. New one-handed axe; today's axe becomes the two-handed battle axe.
 4. Full thrust extension for the sword and daggers; dueling sword blade about 10% shorter.
-5. Walking speed changes from weapons and wounds; discs equalize.
+5. Walking speed changes from weapons (no wound slowdown); discs equalize.
 6. Disc rules: max 4 (2 blue + yellow + red), sliding after dismount, on-foot knock-offs, on-foot pickups, lava overheating, steering pointer.
 7. Portal pushes everything away.
 8. HUD cleanup: remove the tip-speed meter (show speed on the weapon instead), the pop-up text and the disc dots.
