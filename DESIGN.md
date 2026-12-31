@@ -82,6 +82,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
+- **Disc camera:** while riding, the camera zooms out noticeably further (you're elevated and see more), scaling up with speed so a fast joust shows the whole approach and the enemy's direction, then pushes in as you close. The rest of the camera rules stay.
 - **Heal kit respawn:** a used or smashed kit respawns about 60 s later in a different spot, with a map-wide directional sound cue, so there's always a way to fight your way back.
 - **Inland water:** ponds and lakes are a regular feature of normal islands (not only the strange inland-seas islands). Most ponds are wadeable shallows, like the shoreline: you can walk and fight in them, but slowly, and you don't drown. Some have a deep middle, and only deep water drowns you. Shallows are light, clear water and deep is dark blue, so the difference is visible. Riders skim over and throw spray.
 - **Idle sound beacons:** unridden discs hum quietly in their own voice (blue a soft drone, yellow a faint electric whine, red a low growl); heal kits give off a very quiet, occasional shimmer or chime. All positional with short range, so you find them by ear when nearby.
