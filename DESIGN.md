@@ -55,7 +55,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Jump off or get knocked off and the disc keeps sliding until it stops, so you have to chase it down.
 - A solid hit from someone on foot can knock a rider off. The sickle is best at it.
 - Weapons and heal kits can only be picked up on foot. Riding over one plays a subtle "nope" sound (a dull buzz or hollow clunk), so players learn they have to get off.
-- Lingering over lava heats a disc until it breaks and throws you.
+- Lava kills a disc rider instantly; the disc doesn't care and keeps flying on its course, riderless. Lava fields are a refuge from disc riders.
 - A small pointer on the rim shows where the rider is steering.
 - Over water at speed, a disc kicks up a rooster tail of spray behind it, like a jet skimming the sea.
 
@@ -87,7 +87,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 3. New one-handed axe; today's axe becomes the two-handed battle axe.
 4. Full thrust extension for the sword and daggers; dueling sword blade about 10% shorter.
 5. Walking speed changes from weapons (no wound slowdown); discs equalize.
-6. Disc rules: max 4 (2 blue + yellow + red), sliding after dismount, on-foot knock-offs, on-foot pickups, lava overheating, steering pointer.
+6. Disc rules: max 4 (2 blue + yellow + red), sliding after dismount, on-foot knock-offs, on-foot pickups, instant death for riders over lava, steering pointer.
 7. Portal pushes everything away.
 8. HUD cleanup: remove the tip-speed meter (show speed on the weapon instead), the pop-up text and the disc dots.
 9. Pause button, god mode test link, no mute on the left stick.
