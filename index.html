@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.9.2</title>
+<title>Bile v5.9.3</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.9.2 -->
+<!-- Bile v5.9.3 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -48,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.9.2 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.9.3 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -190,6 +190,7 @@ function obsRadius(o) { return o.kind === 'wall' ? Math.hypot(o.hw, o.hh) : o.r;
 
 // signed distance to coastline, positive on land (grid lookup, bilinear)
 function coastSD(px, py) {
+  if(map.homage)return Math.min(map.bx-Math.abs(px),map.by-Math.abs(py));
   var g = map.grid; if (!g) return 10;
   var fx = (px - g.x0) / g.cell, fy = (py - g.y0) / g.cell;
   if (fx < 0 || fy < 0 || fx > g.nx - 1.001 || fy > g.ny - 1.001) return -99;
@@ -1262,17 +1263,24 @@ function applyBiomeHazards(sp) {
 }
 
 function genMap(s) {
+  var homage=run.round<=2&&!WEIRD_PARAM;
+  if(homage&&run.round===1)s=19821983;
+  map.homage=homage;
   seed = s >>> 0; seedRng(seed);
 map.seed = seed;
 map.diff = islandDiff(run.round);
   // v2 arena area = 4 screen areas; island ~3x that
   map.v2Area = Math.PI * (W / S0) * (H / S0);
   var target = map.v2Area * 3 * 2; // v4: twice the v3 island area
-  var c = makeCoast(target);
+  var c;
+  if(map.homage) {
+    var hx=run.round===1?20:26+rr(-1,1),hy=run.round===1?15:19.5+rr(-.7,.7);
+    c={pts:[{x:-hx,y:-hy},{x:hx,y:-hy},{x:hx,y:hy},{x:-hx,y:hy}],bx:hx,by:hy};
+  } else c=makeCoast(target);
   map.coast = c.pts; map.bx = c.bx; map.by = c.by; map.rx = c.bx; map.ry = c.by;
   map.area = polyArea(c.pts);
   buildGrid();
-  var horiz = W >= H;
+  var horiz = map.homage || W >= H;
   var sA, sB, ok = false;
   for (var attempt = 0; attempt < 30 && !ok; attempt++) {
     buildRegions(attempt > 0 || seed % 3 !== 0);
@@ -1427,7 +1435,138 @@ map.diff = islandDiff(run.round);
   if (SHOW_RADAR) buildRadar(); // radar kept but not built while hidden
   placeV4();
 placeV51();
+  if(map.homage)layoutHomage();
 }
+// ---------- v5.9.3: bounded old-video-game arenas for rounds 1 and 2 ----------
+function layoutHomage() {
+  var hx=map.bx,hy=map.by,R=portalZoneR();
+  function spot(margin,exclude,gap) {
+    for(var t=0;t<200;t++) {
+      var p={x:rr(-hx+margin,hx-margin),y:rr(-hy+margin,hy-margin)},ok=true;
+      for(var i=0;i<exclude.length;i++)if(Math.hypot(p.x-exclude[i].x,p.y-exclude[i].y)<gap){ok=false;break;}
+      if(ok)return p;
+    }
+    return null;
+  }
+  var sp,portal,heals=[];
+  if(run.round===1) {
+    sp=[{x:-13,y:1},{x:13,y:-1}];
+    portal={x:0,y:-7};
+    heals=[{x:-4,y:8},{x:8,y:7}];
+  } else {
+    sp=[{x:-hx+rr(5,8),y:rr(-hy*.55,hy*.55)},{x:hx-rr(5,8),y:rr(-hy*.55,hy*.55)}];
+    portal=spot(R+1,sp,R+7)||{x:0,y:0};
+    var n=rnd()<.5?2:3;
+    for(var i=0;i<n;i++) {
+      var h=spot(3,sp.concat([portal],heals),7)||spot(3,sp.concat([portal],heals),4);
+      if(h)heals.push(h);
+    }
+  }
+  map.spawns=sp;
+  map.reach=connGrid();
+  map.portals[0].x=portal.x;map.portals[0].y=portal.y;
+  map.heals=heals.map(function(h){return {x:h.x,y:h.y,used:false,hp:3,maxHp:3,hitCd:0,broken:false};});
+  map.homageGlitchMusic=0;
+}
+function boundHomage(o,m) {
+  if(!o)return;
+  var x=map.bx-m,y=map.by-m;
+  if(o.x>x){o.x=x;if(o.vx>0)o.vx=0;}
+  else if(o.x< -x){o.x=-x;if(o.vx<0)o.vx=0;}
+  if(o.y>y){o.y=y;if(o.vy>0)o.vy=0;}
+  else if(o.y< -y){o.y=-y;if(o.vy<0)o.vy=0;}
+}
+function boundHomageFighter(f) {
+  if(f.disc) {
+    boundHomage(f.disc,1.25);
+    f.x=f.disc.x;f.y=f.disc.y;f.vx=f.disc.vx;f.vy=f.disc.vy;
+  } else boundHomage(f,.95);
+  if(f.falling&&(f.fallWhy==='water'||f.fallWhy==='pit')) {
+    // No edge or pit exists in these arenas.
+    f.falling=false;f.fallWhy=null;
+  }
+}
+function enforceHomageBounds() {
+  if(!map.homage)return;
+  var i;
+  for(i=0;i<map.discs.length;i++)boundHomage(map.discs[i],1.25);
+  for(i=0;i<all.length;i++)boundHomageFighter(all[i]);
+  var lists=[map.picks||[],map.heals||[],parts,splashes,chips,goreDrops];
+  for(i=0;i<lists.length;i++)for(var j=0;j<lists[i].length;j++)boundHomage(lists[i][j],.3);
+}
+function steerAIFromHomageBorder(f,o) {
+  var m=f.mv;if(!m||f.testCtl)return;
+  var x=m.x,y=m.y,changed=false;
+  var margin=f.disc?2.2:1.7;
+  if(Math.abs(f.x)>map.bx-margin&&x*f.x>0) {
+    var ax=Math.abs(x);x=-Math.sign(f.x)*.15;
+    if(Math.abs(y)<.25)y=(o&&Math.abs(o.y-f.y)>1?Math.sign(o.y-f.y):(f.y>0?-1:1))*Math.max(.45,ax);
+    changed=true;
+  }
+  if(Math.abs(f.y)>map.by-margin&&y*f.y>0) {
+    var ay=Math.abs(y);y=-Math.sign(f.y)*.15;
+    if(Math.abs(x)<.25)x=(o&&Math.abs(o.x-f.x)>1?Math.sign(o.x-f.x):(f.x>0?-1:1))*Math.max(.45,ay);
+    changed=true;
+  }
+  if(changed) {
+    var l=Math.hypot(x,y),mag=Math.min(1,Math.max(.5,Math.min(1,m.m||.5)));
+    f.mv={x:x/l*mag,y:y/l*mag,m:mag};
+  }
+}
+function drawHomageGridGlitch() {
+  if(!map.homage||run.round!==2||!map.decor.grid.length)return;
+  var cycle=Math.floor(simTime/9),phase=simTime-cycle*9;
+  if(cycle<1||phase>.28)return;
+  var grid=map.decor.grid,visible=[];
+  for(var i=0;i<grid.length;i++) {
+    var l=grid[i],vertical=l[0]===l[2];
+    if(vertical?Math.abs(l[0]-cam.x)<W/cam.zoom*.42:Math.abs(l[1]-cam.y)<H/cam.zoom*.42)visible.push(l);
+  }
+  if(!visible.length)return;
+  var line=visible[(cycle*7)%visible.length],v=line[0]===line[2];
+  var c=v?clamp(cam.y+(cycle%3-1)*3,-map.by+3,map.by-3):clamp(cam.x+(cycle%3-1)*3,-map.bx+3,map.bx-3);
+  var j=phase<.14?.16:-.10;
+  ctx.save();ctx.beginPath();ctx.rect(-map.bx,-map.by,map.bx*2,map.by*2);ctx.clip();
+  ctx.lineWidth=3/cam.zoom;ctx.strokeStyle='#14F53C';ctx.beginPath();
+  if(v){ctx.moveTo(line[0],c-2.5);ctx.lineTo(line[0],c+2.5);}
+  else{ctx.moveTo(c-2.5,line[1]);ctx.lineTo(c+2.5,line[1]);}
+  ctx.stroke();
+  if(phase>=.10) {
+    ctx.lineWidth=1.6/cam.zoom;ctx.strokeStyle='rgba(5,45,12,.62)';ctx.beginPath();
+    if(v){ctx.moveTo(line[0]+j,c-2.5);ctx.lineTo(line[0]+j,c+2.5);}
+    else{ctx.moveTo(c-2.5,line[1]+j);ctx.lineTo(c+2.5,line[1]+j);}
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+function drawHomageOutside() {
+  if(!map.homage)return;
+  var a=w2s(-map.bx,-map.by),b=w2s(map.bx,map.by);
+  ctx.save();ctx.setTransform(DPR,0,0,DPR,0,0);ctx.globalAlpha=1;
+  ctx.fillStyle='#000';ctx.beginPath();
+  ctx.rect(-10,-10,W+20,H+20);ctx.rect(a.x,a.y,b.x-a.x,b.y-a.y);
+  ctx.fill('evenodd');
+  if(run.round===2&&simTime>4) {
+    var t=simTime-4,cycle=Math.floor(t/11),phase=t-cycle*11;
+    if(phase<.22) {
+      // Choose the border nearest the camera so the brief tear is likely to be seen.
+      var ds=[cam.y+map.by,map.by-cam.y,cam.x+map.bx,map.bx-cam.x];
+      var side=ds.indexOf(Math.min.apply(null,ds));
+      ctx.fillStyle='#14F53C';
+      for(var k=0;k<3;k++) {
+        if(side<2) {
+          var yy=side===0?a.y:b.y,xx=Math.round(clamp(W*.5+(cycle%3-1)*90,20,W-60));
+          ctx.fillRect(xx+k*13,yy+(k===1?-4:2),10,3);
+        } else {
+          var x=side===2?a.x:b.x,y=Math.round(clamp(H*.5+(cycle%3-1)*70,20,H-60));
+          ctx.fillRect(x+(k===1?-4:2),y+k*13,3,10);
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
 function addCircle(kind, x, y, r, sp) {
   if (coastSD(x, y) < r + 1.0) return false;
   if (!clearOfSpawns(x, y, r, sp, 3.5)) return false;
@@ -1630,6 +1769,17 @@ function paintFlowers(t,bx0,by0,bx1,by1) {
 
 function paintTerrain(t, g, ppu, cols, bx0, by0, bx1, by1) {
   function offTile(x, y, r) { return x + r < bx0 || x - r > bx1 || y + r < by0 || y - r > by1; }
+  if(map.homage) {
+    t.fillStyle='#000';t.fillRect(bx0-1,by0-1,bx1-bx0+2,by1-by0+2);
+    t.fillStyle='#14F53C';t.fillRect(-map.bx,-map.by,map.bx*2,map.by*2);
+    t.save();t.beginPath();t.rect(-map.bx,-map.by,map.bx*2,map.by*2);t.clip();
+    t.strokeStyle='rgba(5,45,12,0.62)';t.lineWidth=1.6/ppu;t.beginPath();
+    for(var hg=0;hg<map.decor.grid.length;hg++) {
+      var hl=map.decor.grid[hg];t.moveTo(hl[0],hl[1]);t.lineTo(hl[2],hl[3]);
+    }
+    t.stroke();paintFlowers(t,bx0,by0,bx1,by1);t.restore();
+    return;
+  }
   // deep water base
   t.fillStyle = '#123040'; t.fillRect(bx0 - 1, by0 - 1, bx1 - bx0 + 2, by1 - by0 + 2);
   function coastPath() { t.beginPath(); for (var i = 0; i < map.coast.length; i++) { var p = map.coast[i]; if (i === 0) t.moveTo(p.x, p.y); else t.lineTo(p.x, p.y); } t.closePath(); }
@@ -1769,6 +1919,7 @@ function freeSpotNear(x, y, m) {
   return null;
 }
 function portalZoneR() {
+  if(map.homage)return Math.min(map.bx,map.by)*.32;
   return Math.min(30, Math.max(10, Math.min(map.rx, map.ry) * 0.8));
 }
 function portalDepth(po, d) {
@@ -1779,6 +1930,7 @@ function portalSlow(u) {
   return 1-0.25*Math.min(1,u/0.08)-0.45*Math.pow(u,2.2);
 }
 function portalGround(x,y) {
+  if(map.homage&&coastSD(x,y)<portalZoneR()+.5)return false;
   return walkable(x,y,2) && coastSD(x,y)>=4 && lakeAt(x,y,2)===0 &&
     reachablePoint(map.reach,{x:x,y:y},1.05);
 }
@@ -1803,13 +1955,13 @@ function portalClutter(x,y) {
 function nextPortalSpot(po) {
   var best=null, bs=Infinity, R=portalZoneR();
   function consider(x,y) {
-    if(Math.hypot(x-po.x,y-po.y)<Math.max(16,R*0.8)) return;
+    if(Math.hypot(x-po.x,y-po.y)<(map.homage?Math.max(7,R*1.5):Math.max(16,R*0.8))) return;
     var nearest=Infinity;
     for(var i=0;i<all.length;i++) {
       var f=all[i]; if(!f.alive) continue;
       nearest=Math.min(nearest,Math.hypot(x-f.x,y-f.y));
     }
-    if(nearest<12 || !portalGround(x,y)) return;
+    if(nearest<(map.homage?6:12) || !portalGround(x,y)) return;
     var sc=portalClutter(x,y)+Math.random()*0.8;
     if(nearest<R+1) sc+=2+(R+1-nearest)/R;
     if(sc<bs){bs=sc;best={x:x,y:y};}
@@ -2124,6 +2276,7 @@ function makeFighter(sp, face, isAI, wkey) {
 
 function startRound(newSeed) {
   genMap(newSeed);
+  if(map.homage&&run.round===1)seedRng(randomSeed());
   var s0 = map.spawns[0], s1 = map.spawns[1];
   var f0 = Math.atan2(s1.y - s0.y, s1.x - s0.x);
   P = makeFighter(s0, f0, false);
@@ -2276,6 +2429,7 @@ function hazardAt(x, y) {
   return null;
 }
 function checkHazards(f) {
+  if(map.homage)boundHomageFighter(f);
   if (f.falling || !f.alive) return;
   if (f.disc) {
     // v5.6: lava kills a disc rider instantly; the disc keeps flying riderless
@@ -2288,6 +2442,7 @@ function checkHazards(f) {
 function requestDismount(f) { if (f.disc && !f.falling) f.dismountReq = true; }
 
 function collideDisc(d) {
+  if(map.homage)boundHomage(d,1.25);
   var br = 1.0;
   var list = [];
   for (var ix = -1; ix <= 1; ix++) for (var iy = -1; iy <= 1; iy++) {
@@ -3542,7 +3697,9 @@ function hazardAhead(f, dx, dy, dist) {
   // returns true if moving along (dx,dy) for dist leads to pit/edge/obstacle trouble
   for (var s = 0.8; s <= dist; s += 0.8) {
     var x = f.x + dx * s, y = f.y + dy * s;
-    if (!walkable(x, y, 0.9)) return true;
+    if(map.homage) {
+      if(Math.abs(x)>map.bx-.95+.001||Math.abs(y)>map.by-.95+.001)return true;
+    } else if (!walkable(x, y, 0.9)) return true;
   }
   return false;
 }
@@ -3984,7 +4141,7 @@ function stepFighter(f, dt) {
 }
 
 // AI may wade into the surf but not into deep water
-function aiSafeSpot(x, y) { return coastSD(x, y) > -SURF * 0.6 && lakeAt(x, y, 0.1) < 2 && !inPit(x, y, 0.1) && !inLava(x, y, 0.1) && !inObs(x, y, 0.1); }
+function aiSafeSpot(x, y) { return (map.homage?coastSD(x,y)>=.94:coastSD(x, y) > -SURF * 0.6) && lakeAt(x, y, 0.1) < 2 && !inPit(x, y, 0.1) && !inLava(x, y, 0.1) && !inObs(x, y, 0.1); }
 // AI won't walk into a pit or off the edge on its own; knockback (knockT) can still send it in
 function keepAISafe(f, ox, oy) {
   if (!f.isAI || f.knockT > 0 || f.falling || f.disc) return;
@@ -3999,6 +4156,7 @@ function keepAISafe(f, ox, oy) {
 }
 
 function collideObstacles(f) {
+  if(map.homage)boundHomage(f,.95);
   var br = 0.85;
   var list = [];
   for (var ix = -1; ix <= 1; ix++) for (var iy = -1; iy <= 1; iy++) {
@@ -4073,6 +4231,7 @@ for (var i = 0; i < parts.length; i++) {
   for (var ri = rings.length - 1; ri >= 0; ri--) { rings[ri].t += dt; if (rings[ri].t > 1.2) rings.splice(ri, 1); }
   for (var hi9 = 0; hi9 < map.heals.length; hi9++) if (map.heals[hi9].hitCd > 0) map.heals[hi9].hitCd = Math.max(0, map.heals[hi9].hitCd - dt);
   if (!round.over) { updateExhaust(); updateSpray(dt); }
+  if(map.homage)enforceHomageBounds();
   updateCam(dt);
   updatePortalSeen();
   for (var mi = msgs.length - 1; mi >= 0; mi--) { msgs[mi].t += dt; if (msgs[mi].t > msgs[mi].dur) msgs.splice(mi, 1); }
@@ -5370,6 +5529,7 @@ function drawWorld() {
     circle(p.x, p.y, p.r * 1.05, '#ff7a20');
   }
   ctx.globalAlpha = 1;
+  drawHomageGridGlitch();
   drawBlood();
   for (var wi5 = 0; wi5 < map.picks.length; wi5++) if (inView(map.picks[wi5].x, map.picks[wi5].y, 3)) drawPick(map.picks[wi5]);
   for (var pi4 = 0; pi4 < map.portals.length; pi4++) {
@@ -5573,6 +5733,9 @@ function draw() {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   ctx.globalAlpha = 1;
   // deep water
+  if(map.homage) {
+    ctx.fillStyle='#000';ctx.fillRect(0,0,W,H);
+  } else {
   ctx.fillStyle = '#123040'; ctx.fillRect(0, 0, W, H);
   ctx.strokeStyle = 'rgba(120,160,170,0.10)'; ctx.lineWidth = 1;
   var g = S0 * 1.5;
@@ -5581,10 +5744,12 @@ function draw() {
   for (var gx = offx - g; gx < W; gx += g) { ctx.moveTo(gx, 0); ctx.lineTo(gx, H); }
   for (var gy = offy - g; gy < H; gy += g) { ctx.moveTo(0, gy); ctx.lineTo(W, gy); }
   ctx.stroke();
+  }
 
   drawWorld();
   drawAtmosphere(); // v5.3 parallax sky layer, above the fight but under arrows and HUD
   drawPortalVeil();
+  if(map.homage)drawHomageOutside();
   drawArrow();
   if (SHOW_RADAR) drawRadar(); // radar kept but hidden while SHOW_RADAR is false
   drawControls();
@@ -5721,7 +5886,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.9.2';
+    var vt = 'Bile v5.9.3';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -6446,7 +6611,9 @@ function placeV51() {
   }
 }
 function dropPick(x, y, key, by) {
+  if(map.homage){x=clamp(x,-map.bx+.6,map.bx-.6);y=clamp(y,-map.by+.6,map.by-.6);}
   var s = freeSpotNear(x, y, 0.6) || { x: x, y: y };
+  if(map.homage)s={x:clamp(s.x,-map.bx+.6,map.bx-.6),y:clamp(s.y,-map.by+.6,map.by-.6)};
   var pk = { x: s.x, y: s.y, key: key, a: Math.random() * 6.28, lock: by || null };
   map.picks.push(pk);
   if (map.picks.length > 14) map.picks.shift();
@@ -6884,6 +7051,7 @@ function updateWorld(dt) {
     if (f.ai.tgtT <= 0 || !alive(f.ai.tgt)) chooseTarget(f);
     if (!f.testCtl) aiSeekWeapon(f, f.ai.tgt, dt);
     aiThink(f, f.ai.tgt, dt);
+    if(map.homage&&f.ai.tgt)steerAIFromHomageBorder(f,f.ai.tgt);
   }
   for (i = 0; i < all.length; i++) stepFighter(all[i], dt);
   updateSpots(dt);
@@ -7220,7 +7388,18 @@ function musicUpdate() {
   var unit=song.unit/MUSIC.params.tempo;
   while(MUSIC.next<now+.12) {
     var entry=song.melody[MUSIC.mi];
-    if(MUSIC.within===0)musicNote(entry[0],MUSIC.next,unit*entry[1]*.88,'sine',.025);
+    if(MUSIC.within===0) {
+      var melodyNote=entry[0],noteDur=unit*entry[1]*.88;
+      if(map.homage&&run.round===2&&melodyNote&&simTime>5&&simTime>=(map.homageGlitchMusic||0)&&Math.random()<.08) {
+        map.homageGlitchMusic=simTime+8;
+        if(Math.random()<.5) {
+          musicNote(melodyNote,MUSIC.next,.10,'sine',.016);
+          musicNote(melodyNote,MUSIC.next+.13,Math.max(.10,noteDur*.45),'sine',.016);
+        }
+        melodyNote=0;
+      }
+      musicNote(melodyNote,MUSIC.next,noteDur,'sine',.025);
+    }
     if(MUSIC.tick%2===0) {
       var bi=Math.floor(MUSIC.tick/2);
       musicNote(song.bass[bi%song.bass.length],MUSIC.next,unit*1.7,'sine',.018);
