@@ -99,6 +99,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
+- **Helmet fix + decapitation gore (Duke, Dec 30 10:15 PM):** v5.9 bug: the helmet rotates but the old head stays visible underneath, so it looks like the helmet slides off. The helmet IS the head (hide the head circle; head and helmet turn together). On decapitation, the head and helmet fall as two separate pieces, and the neck shoots arterial spray: pulsing jets in heartbeat rhythm, weakening with each pump over a few seconds, splatter everywhere, a big red pool. Over-the-top cartoon J/K-horror bloodbath.
 - **Faster ramp (Duke, Dec 30):** after the homage rounds, introduce new mechanics fairly rapidly (something new nearly every round), since dying sends players back to round 1 and each run needs fresh surprises.
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
 
