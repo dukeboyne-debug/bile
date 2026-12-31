@@ -101,6 +101,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
+- **Homage fixes (Duke, Dec 30 10:19 PM):** rounds 1–2 grid uses straight horizontal and vertical lines with irregular spacing, like the original (the wild warped grid is saved for later homage zones). Für Elise 3x slower and lower pitched (an octave or two down), with soft plain tones instead of a bright square-wave cartoon sound: a slow, ominous funeral dirge, barely noticeable, because the original was serious. Mountain King gets the same lower, darker timbre (tempo kept unless Duke says otherwise).
 - **Faster ramp (Duke, Dec 30):** after the homage rounds, introduce new mechanics fairly rapidly (something new nearly every round), since dying sends players back to round 1 and each run needs fresh surprises.
 - **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
 
