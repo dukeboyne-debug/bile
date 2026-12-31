@@ -82,6 +82,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
+- **Disc altars:** discs spawn resting on a small stone dais with a faint glowing ring, planted by the system. Once the disc is taken the altar stays empty, a cue that someone has it.
 - **Mechanics ladder:** introduce one mechanic at a time. Rounds 1–3 have no discs. Round 4 brings a single blue disc, a mystery with no explanation. Round 6 brings 2 blue discs for jousting, round 8 adds a yellow, and round 10 adds a red (max 4). Weapon unlocks stay as they are. Heal kits, portal and hazards should ramp gradually too.
 *(Empty — all v5.6 items built.)*
 
