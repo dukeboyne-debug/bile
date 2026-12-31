@@ -88,6 +88,8 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 - Test links: `?round=N`, `?weapon=axe|battleaxe|sword|daggers|sickle|flail|maul|zweihander|lance`, `?safe=1`, and `?god=1` *(built in v5.6)*.
 
 ## Queued for the next build (not built yet)
+- **Marshes:** inland water isn't always round or small. Generate irregular shapes, sometimes large shallow marshes or swamps you fight in or slog across at reduced speed. Deep water is optional: only some ponds have it, often as small scattered deep holes rather than a central bullseye.
+- **Portal zone, harsher:** double the slow-zone radius and make the repulsion climb steeply toward the center, so reaching it is hard and a chaser can catch a fleeing fighter (fleeing to the exit should be a losing move, like Hunt: Showdown). You can still fight in the zone. Add a subtle visual warp so it reads as reality bending.
 *(Empty — all v5.7 items built.)*
 
 v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
