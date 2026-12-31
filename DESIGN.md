@@ -101,4 +101,4 @@ v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradu
 - Archipelago maps you can only cross by disc.
 - Early-round homage look: flowers, an irregular grid, older colors.
 - AI factions; fire pits with wind-blown smoke; nightmare-war filth deep in.
-- Web multiplayer: players hunt each other while weak AI are a nuisance.
+- **Multiplayer = Dark Souls-style invasions:** no lobbies or server browser. Players tap in and drop straight into someone else's running game, uninvited, taking the rival hero's slot. A tiny hidden matchmaker connects them. Weak AI remain a nuisance. Physics sync over the internet is the hard part, so this comes after the solo game is locked.
