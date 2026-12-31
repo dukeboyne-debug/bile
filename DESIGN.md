@@ -95,6 +95,7 @@ A physics-based, top-down axe-and-shield arena fighter. It's an homage to *The B
 v5.7 notes: the ladder note that heal kits, portal and hazards should ramp gradually was not given specific thresholds, so only the disc ladder was changed. Heal kits and the portal keep their existing timing.
 
 ## Later ideas
+- **Fire build (red disc):** the red disc leaves a burning trail (about 6–8 s) instead of a plain exhaust. Trees it passes catch fire and the fire spreads through the woods, sending smoke across the parallax layer to obscure the battlefield. Water extinguishes a red disc and ejects its rider. Open question: is fire a hard wall (Duke's idea) or passable but very damaging (my suggestion, so a rider can't trap people)?
 - **Vector arena (Warrior throwback):** a rare arena where the simulation glitches into a 1979 vector style: black floor, glowing line art, two pits, same physics underneath. Homage to the style only, not Warrior's exact art or layout.
 - **Structures build (next after the queued list):** buildings designed as whole objects, then dropped in at a random angle: ring arena, symmetrical keep, ruined town, pillared cloister, rotated maze. Arenas and courtyards can have shallow fountains you can fight in at a slow wade. Man-made stone breaks and natural rock doesn't, and they look different.
 - Tundra ice and frozen sea.
