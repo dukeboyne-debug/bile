@@ -11,11 +11,11 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Bile">
 <meta name="theme-color" content="#120a0a">
-<title>Bile v5.9</title>
+<title>Bile v5.9.1</title>
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<!-- Bile v5.9 -->
+<!-- Bile v5.9.1 -->
 <style>
   html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; background:#0b1a22; touch-action:none; overscroll-behavior:none; -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent; }
   canvas { display:block; position:fixed; left:0; top:0; touch-action:none; }
@@ -48,7 +48,7 @@ function reportError(where, e) {
   if (msg !== errLast) { errLast = msg; try { console.error('Bile error ' + msg, e); } catch (x) {} }
   if (errCount < 5 || errCount % 60 === 0) {
     var sd = (typeof map !== 'undefined' && map) ? ' seed ' + map.seed : '';
-    errBox.textContent = 'Bile v5.9 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
+    errBox.textContent = 'Bile v5.9.1 error' + sd + (loc ? ' line ' + loc : '') + ' (x' + errCount + ')\n' + msg.slice(0, 220);
     errBox.style.display = 'block';
   }
 }
@@ -3023,6 +3023,155 @@ function weaponBlocked(ax, ay, bx, by) {
   return false;
 }
 
+// ---------- v5.9.1: bounded cartoon gore and fighter blood stains ----------
+var goreEvents=[],goreDrops=[];
+var GORE_EVENT_CAP=12,GORE_DROP_CAP=180;
+
+function stainHit(att,def,power) {
+  var amount=.16+Math.min(1,(power||0)/16)*.22;
+  for(var i=0;i<all.length;i++) {
+    var f=all[i];if(!f.alive||f.falling)continue;
+    var d=Math.hypot(f.x-def.x,f.y-def.y);
+    if(d>5)continue;
+    var add=amount*(f===def?1:1-d/6);
+    // Ordinary hits leave heavier soaking for decapitations.
+    f.stain=Math.max(f.stain||0,Math.min(.78,(f.stain||0)+add));
+  }
+}
+function startDecapGore(v,att,dx,dy,d,sp) {
+  var head=parts[parts.length-1];
+  var ha=v.visHead===undefined?v.face:v.visHead;
+  head.a=ha;
+  var side=dx/d, sy=dy/d;
+  var cols=v.isAI?{suit:v.suit||'#4d5560',accent:v.accent||'#fff4cf'}:{suit:HEROES[v.hero||0].suit,accent:HEROES[v.hero||0].trim};
+  parts.push({kind:'helmet',x:head.x,y:head.y,
+    vx:side*sp*.45-sy*5.5+att.vx*.2,vy:sy*sp*.45+side*5.5+att.vy*.2,
+    a:ha,w:13,r:.46,skin:cols.suit,accent:cols.accent});
+  if(parts.length>60)parts.splice(0,parts.length-60);
+  if(goreEvents.length>=GORE_EVENT_CAP)goreEvents.shift();
+  goreEvents.push({x:v.x,y:v.y,v:v,killer:att,t:0,beat:0,next:0,jet:0,emit:0,
+    a:ha,pool:.65,shape:Math.random()*6.28,born:simTime});
+  for(var i=0;i<all.length;i++) {
+    var f=all[i];if(f.falling||f.escaped)continue;
+    var dist=Math.hypot(f.x-v.x,f.y-v.y);
+    if(f===att)f.stain=1;
+    else if(dist<8)f.stain=Math.max(f.stain||0,.80-.30*dist/8);
+  }
+}
+function updateGore(dt) {
+  var decay=Math.exp(-dt/35);
+  for(var fi=0;fi<all.length;fi++)if(all[fi].stain>0){
+    all[fi].stain*=decay;
+    if(all[fi].stain<.005)all[fi].stain=0;
+  }
+  for(var i=goreEvents.length-1;i>=0;i--) {
+    var g=goreEvents[i];
+    if(simTime-g.born>120){goreEvents.splice(i,1);continue;}
+    g.t+=dt;
+    if(g.t<4.2) {
+      var ba=g.v.visBody===undefined?g.v.face:g.v.visBody;
+      g.x=g.v.x;g.y=g.v.y;
+      if(g.t>=g.next) {
+        var strength=Math.pow(.62,g.beat);
+        g.jet=.24;
+        g.strength=strength;
+        g.a=ba+Math.sin(g.beat*2.1+.5)*1.15;
+        g.beat++;g.next=g.t+.58;
+        g.pool=Math.min(2.8,g.pool+.55*strength+.08);
+        for(var k=0;k<all.length;k++) {
+          var f=all[k];if(!f.alive||f.falling)continue;
+          var dist=Math.hypot(f.x-g.x,f.y-g.y);
+          if(f===g.killer)f.stain=Math.max(f.stain||0,1);
+          else if(dist<8)f.stain=Math.max(f.stain||0,(.78-.25*dist/8)*(.65+.35*strength));
+        }
+      }
+      if(g.jet>0) {
+        g.jet-=dt;g.emit+=dt*150*(.35+.65*g.strength);
+        while(g.emit>=1) {
+          g.emit--;
+          if(goreDrops.length>=GORE_DROP_CAP)goreDrops.shift();
+          var spray=Math.random()<.2?(Math.random()-.5)*6.28:(Math.random()-.5)*1.1;
+          var a=g.a+spray,sp=(5+Math.random()*7)*(.35+.65*g.strength);
+          goreDrops.push({x:g.x+Math.cos(ba)*.3,y:g.y+Math.sin(ba)*.3,
+            vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,r:.09+Math.random()*.16,
+            life:.3+Math.random()*.4});
+        }
+      }
+    }
+  }
+  for(var j=goreDrops.length-1;j>=0;j--) {
+    var q=goreDrops[j];
+    q.x+=q.vx*dt;q.y+=q.vy*dt;
+    var fr=Math.exp(-1.8*dt);q.vx*=fr;q.vy*=fr;
+    q.life-=dt;
+    if(q.life<=0) {
+      if(coastSD(q.x,q.y)>0)addDrip(q.x,q.y,q.r*(1.1+Math.random()*.8));
+      goreDrops.splice(j,1);
+    }
+  }
+}
+function drawGorePools() {
+  ctx.save();
+  for(var i=0;i<goreEvents.length;i++) {
+    var g=goreEvents[i],age=simTime-g.born;
+    if(!inView(g.x,g.y,g.pool+2))continue;
+    ctx.globalAlpha=age>90?clamp((120-age)/30,0,1)*.94:.94;
+    ctx.fillStyle='#b51216';
+    ctx.beginPath();
+    for(var k=0;k<=24;k++) {
+      var a=k/24*Math.PI*2;
+      var r=g.pool*(1+.13*Math.sin(a*3+g.shape)+.09*Math.sin(a*5-g.shape*1.7));
+      var x=g.x+Math.cos(a)*r,y=g.y+Math.sin(a)*r*.86;
+      if(k===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+    }
+    ctx.closePath();ctx.fill();
+    ctx.fillStyle='rgba(235,35,35,.42)';
+    ctx.beginPath();ctx.ellipse(g.x-.25,g.y-.18,g.pool*.48,g.pool*.30,-.4,0,Math.PI*2);ctx.fill();
+  }
+  ctx.restore();
+}
+function drawGoreDrops() {
+  ctx.save();
+  ctx.fillStyle='#d7191c';ctx.strokeStyle='#c81016';ctx.lineCap='round';
+  ctx.beginPath();
+  for(var i=0;i<goreDrops.length;i++) {
+    var q=goreDrops[i];
+    ctx.moveTo(q.x+q.r,q.y);ctx.arc(q.x,q.y,q.r,0,Math.PI*2);
+  }
+  ctx.fill();
+  ctx.lineWidth=.10;ctx.beginPath();
+  for(var j=0;j<goreDrops.length;j++) {
+    var d=goreDrops[j];ctx.moveTo(d.x,d.y);ctx.lineTo(d.x-d.vx*.045,d.y-d.vy*.045);
+  }
+  ctx.stroke();ctx.restore();
+}
+function drawBodyStain(amount) {
+  ctx.save();
+  ctx.beginPath();ctx.ellipse(-.1,0,.62,.95,0,0,Math.PI*2);ctx.clip();
+  ctx.fillStyle='#ad1015';
+  ctx.globalAlpha*=Math.min(.86,amount*.86);
+  ctx.beginPath();ctx.ellipse(-.20,-.25,.40,.40,-.3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.ellipse(.10,.35,.36,.38,.4,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.ellipse(-.38,.30,.25,.28,0,0,Math.PI*2);ctx.fill();
+  // Leave the outer ends of the shoulder colors visible.
+  ctx.globalAlpha*=.55;
+  ctx.beginPath();ctx.arc(-.08,.68,.17,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(-.08,-.68,.17,0,Math.PI*2);ctx.fill();
+  if(amount>.85) {
+    ctx.globalAlpha*=.8;
+    ctx.beginPath();ctx.ellipse(-.05,0,.48,.74,0,0,Math.PI*2);ctx.fill();
+  }
+  ctx.restore();
+}
+function drawFallenHelmet(pt,z) {
+  ctx.beginPath();ctx.ellipse(0,0,.51,.45,0,0,Math.PI*2);
+  ctx.fillStyle=pt.skin;ctx.fill();ctx.strokeStyle='#1d1712';ctx.lineWidth=2/z;ctx.stroke();
+  ctx.beginPath();ctx.ellipse(.18,0,.25,.29,0,0,Math.PI*2);
+  ctx.fillStyle='#30221d';ctx.fill();
+  ctx.beginPath();ctx.moveTo(-.43,0);ctx.lineTo(-.08,0);
+  ctx.strokeStyle=pt.accent;ctx.lineWidth=.16;ctx.stroke();
+}
+
 function splash(x, y, n, big) {
   for (var i = 0; i < n; i++) {
     var a = Math.random() * Math.PI * 2, sp = (big ? 2.5 : 1.2) * (0.4 + Math.random());
@@ -3048,7 +3197,7 @@ function sever(v, name, p, hx, hy, att) {
   var sp = Math.min(att.axeSpeed, 14) * 0.55 + 2;
   parts.push({ kind: name, x: p.x, y: p.y, vx: dx / d * sp + att.vx * 0.3, vy: dy / d * sp + att.vy * 0.3, a: Math.random() * 6, w: (Math.random() - 0.5) * 18, r: p.r, skin: v.isAI ? '#b9a58c' : '#d8c3a5' });
   splash(p.x, p.y, 16, true);
-  if (name === 'head') { kill(v); sndAt(v, 'decap'); } else sndAt(v, 'chop');
+  if (name === 'head') { kill(v); startDecapGore(v,att,dx,dy,d,sp); sndAt(v, 'decap'); } else sndAt(v, 'chop');
 }
 
 function knock(v, nx, ny, imp) {
@@ -3272,6 +3421,7 @@ function hitTarget(att, def) {
       if (def.torso >= 4) { kill(def); splash(def.x, def.y, 14, true); }
     }
   }
+  stainHit(att,def,bestP);
   if (att.isAI) { stats.aiHits++; stats.aiDmg += dmg; if (def.isAI) { stats.ffaHits++; stats.ffaDmg += dmg; } } else { stats.pHits++; stats.pDmg += dmg; }
   if (w.side < 0) stats.offHits++;
   stats.lastHit = { part: bestPart, type: btype, power: power, dmg: dmg };
@@ -3896,6 +4046,7 @@ function update(dt) {
     for (var fi = 0; fi < all.length; fi++) if (all[fi].falling && all[fi].alive) stepFighter(all[fi], dt);
     if (round.winner === 'p' && round.t > 3.2) nextRound();
   } else updateWorld(dt);
+  updateGore(dt);
 for (var i = 0; i < parts.length; i++) {
     var q = parts[i];
     q.x += q.vx * dt; q.y += q.vy * dt; q.a += q.w * dt;
@@ -4401,8 +4552,8 @@ function drawBody(x, y, face, opt) {
       ctx.strokeStyle='#1d1712';ctx.lineWidth=1.5/cam.zoom;ctx.stroke();
     }
   }
-  if (opt.head) circle(r * 0.22, 0, r * 0.46, opt.flash ? '#fff4e0' : opt.skin, '#1d1712', 2 / cam.zoom);
-  else circle(r * 0.3, 0, r * 0.22, '#7a1f1a');
+  if(opt.stain>.01&&!opt.flash)drawBodyStain(opt.stain);
+  if (!opt.head) circle(r * 0.3, 0, r * 0.22, '#7a1f1a');
   ctx.restore();
 }
 
@@ -4729,7 +4880,7 @@ function drawFighter(f) {
   }
   drawFeet(f);
   var bodyAngle=f.visBody===undefined?f.face:f.visBody;
-  drawBody(f.x, f.y, bodyAngle, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim, accent:f.isAI?f.accent:heroTrim });
+  drawBody(f.x, f.y, bodyAngle, { suit: suit, skin: skin, flash: f.flash > 0, head: f.head, trim: heroTrim, accent:f.isAI?f.accent:heroTrim, stain:f.stain||0 });
   var twoArc = f.armR && f.armL && f.wpn.def.hands === 2 && isArcWeapon(f.wpn);
   var rightArm = f.armR && isArcWeapon(f.wpn) ? axeVisual(f) : f.ikR;
   if (f.armL) {
@@ -4767,6 +4918,16 @@ function drawHelmet(f,suit) {
   ctx.beginPath();ctx.moveTo(-.22,0);ctx.lineTo(.68,0);
   ctx.strokeStyle=f.flash>0?'#fff4e0':(f.isAI?(f.accent||'#fff4cf'):HEROES[f.hero||0].trim);
   ctx.lineWidth=.15;ctx.lineCap='round';ctx.stroke();
+  if(f.stain>.01&&!(f.flash>0)) {
+    ctx.save();
+    ctx.beginPath();ctx.ellipse(.22,0,.51,.45,0,0,Math.PI*2);ctx.clip();
+    ctx.globalAlpha*=Math.min(.48,f.stain*.48);
+    ctx.fillStyle='#a80d12';
+    ctx.beginPath();ctx.ellipse(-.02,-.25,.23,.13,-.3,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.ellipse(.18,.27,.20,.12,.3,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(.30,-.16,.09,0,Math.PI*2);ctx.fill();
+    ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -5231,11 +5392,13 @@ function drawWorld() {
     var pt = parts[q];
     ctx.save(); ctx.translate(pt.x, pt.y); ctx.rotate(pt.a);
     if (pt.kind === 'shield') { drawShieldPlank(-SH_R, 0, 0, SH_R, -SH_SPAN / 4, SH_SPAN / 4); }
-    else if (pt.kind === 'head') { circle(0, 0, pt.r, pt.skin, '#1d1712', 2 / z); circle(-pt.r * 0.6, 0, pt.r * 0.35, '#7a1f1a'); }
+    else if (pt.kind === 'helmet') { drawFallenHelmet(pt,z); }
+    else if (pt.kind === 'head') { circle(0, 0, pt.r, pt.skin, '#1d1712', 2 / z); circle(-pt.r * 0.6, 0, pt.r * 0.35, '#7a1f1a'); circle(pt.r*.3,-pt.r*.3,pt.r*.12,'#211b18'); circle(pt.r*.3,pt.r*.3,pt.r*.12,'#211b18'); }
     else { ctx.strokeStyle = pt.skin; ctx.lineWidth = 0.26; ctx.lineCap = 'round'; ctx.beginPath(); ctx.moveTo(-pt.r, 0); ctx.lineTo(pt.r * 0.6, 0); ctx.stroke(); circle(pt.r * 0.6, 0, 0.28, pt.skin, '#1d1712', 1.5 / z); circle(-pt.r, 0, 0.16, '#7a1f1a'); }
     ctx.restore();
   }
 
+  drawGoreDrops();
   drawChips();
   for (var fi5 = 0; fi5 < foes.length; fi5++) if (inView(foes[fi5].x, foes[fi5].y, 7)) drawTrail(foes[fi5]);
   drawTrail(P);
@@ -5548,7 +5711,7 @@ function drawHud() {
 // seed small bottom-left
   // v5.2: legible version label: 15 CSS px, white on a dark pill, bottom center (clear of corner buttons)
   (function () {
-    var vt = 'Bile v5.9';
+    var vt = 'Bile v5.9.1';
     ctx.font = 'bold 15px sans-serif';
     var tw = ctx.measureText(vt).width, ph = 22, pw = tw + 18, px0 = W / 2 - pw / 2, py0 = H - ph - 4;
     ctx.globalAlpha = 0.78; ctx.fillStyle = '#0a0606';
@@ -6354,6 +6517,7 @@ function addWound(def, amt) {
   return dmg;
 }
 function countHit(att, def, part, type, power, dmg) {
+  if(dmg>0||def.flash>0)stainHit(att,def,power);
   if (att.isAI) { stats.aiHits++; stats.aiDmg += dmg; if (def.isAI) { stats.ffaHits++; stats.ffaDmg += dmg; } } else { stats.pHits++; stats.pDmg += dmg; }
   stats.lastHit = { part: part, type: type, power: power, dmg: dmg };
 }
@@ -6811,7 +6975,7 @@ function updateDuel(dt) {
 // ---------- blood trails: fixed ring buffer, drawn in four batched layers ----------
 var BLOOD_CAP = 800, BLOOD_LIFE = 120;
 var blood = { cap: BLOOD_CAP, n: 0, head: 0, x: new Float32Array(BLOOD_CAP), y: new Float32Array(BLOOD_CAP), r: new Float32Array(BLOOD_CAP), t: new Float32Array(BLOOD_CAP) };
-function clearBlood() { blood.n = 0; blood.head = 0; }
+function clearBlood() { blood.n = 0; blood.head = 0; goreEvents=[]; goreDrops=[]; }
 function addDrip(x, y, r) {
   var i = blood.head; blood.x[i] = x; blood.y[i] = y; blood.r[i] = r; blood.t[i] = simTime;
   blood.head = (i + 1) % BLOOD_CAP; if (blood.n < BLOOD_CAP) blood.n++;
@@ -6831,6 +6995,7 @@ function bleed(f, dt) {
   if (sev >= 2.5 && moving) addDrip(x + (Math.random() - 0.5) * 1.2, y + (Math.random() - 0.5) * 1.2, r * 0.55);
 }
 function drawBlood() {
+  drawGorePools();
   if (!blood.n) return;
   var hw = W / 2 / cam.zoom + 1, hh = H / 2 / cam.zoom + 1;
   ctx.fillStyle = '#8e1414';
@@ -7088,6 +7253,7 @@ requestAnimationFrame(frame);
 
 // debug hook for testing
 window.__bile = {
+  v591: { sever:sever, stain:stainHit, gore:function(){return {events:goreEvents,drops:goreDrops,parts:parts};} },
   v59: {
     music: function(){return {round:run.round,tick:MUSIC.tick,level:MUSIC.level,gain:MUSIC.bus?MUSIC.bus.gain.value:0,nodes:MUSIC.nodes.length,next:MUSIC.next};},
     musicUpdate:musicUpdate,musicTrigger:musicTrigger,
